@@ -1113,13 +1113,22 @@ class Admin_Controller {
     return new \WP_REST_Response($response_array, 200);
   }
 
-   /**
-   * Merge memberships on users
-   * NOTE: Currently only moving ALL Memberships / started setup to extend for moving individual memberships
-   * 
-   * @param int $record_id WP user_id merging records FROM - ( If we receive a UUID we are moving a single membership )
-   * @param string $person_uuid person merging records TO
-   * @return \WP_REST_Response
+  /**
+   * Move the memberships of a merged person to the winning person.
+   *
+   * Moves every membership post of the losing user: post meta, the user-meta record (removed
+   * from the losing user), the `_wicket_membership_{product_id}` records and the customer of
+   * the parent order and the subscription, and the customer of unpaid tier switch orders.
+   * A membership that already belongs to the winner is skipped. With a membership UUID
+   * instead of a user ID, the single membership is also re-created in the MDP for the winner.
+   *
+   * @param int|string $record_id    WordPress user ID to merge from, or a membership UUID to move one membership.
+   * @param string     $person_uuid  MDP UUID (user_login) of the winning person.
+   *
+   * @return \WP_REST_Response  200 with `success` = the moved membership UUIDs, or 200 with
+   *                            `error` when the winner cannot be resolved or is the same user.
+   *
+   * @see Admin_Controller::move_unpaid_switch_orders()
    */
   public static function update_memberships_owner( $record_id, $person_uuid ): \WP_REST_Response {
     $self = new self();
@@ -1153,8 +1162,9 @@ class Admin_Controller {
 
     foreach( $memberships as $membership) {
       $membership_post_id = $membership->ID;
+      // Already the winner's: a retried merge must still move the memberships after this one.
       if( $merged_user->ID == $membership->user_id ) {
-        return new \WP_REST_Response(['error' => 'Merge user should not be the same as current owner.'], 200);      
+        continue;
       }
 
       if($meta_key != 'user_id') {
@@ -1196,8 +1206,9 @@ class Admin_Controller {
       $customer_meta = get_user_meta( $orig_user_id, '_wicket_membership_'.$membership_post_id );
       $customer_meta_array = json_decode( $customer_meta[0] ?? '', true) ?? [];
 
-      if(empty($customer_meta)) {
-        $customer_meta = get_post_meta( $membership_post_id );
+      // Without a user-meta record, the post holds the order and subscription IDs below.
+      if( empty( $customer_meta_array ) ) {
+        $customer_meta_array = Helper::get_post_meta( $membership_post_id );
       }
 
       $customer_meta_array['user_id'] = $merged_user->ID;
@@ -1205,6 +1216,8 @@ class Admin_Controller {
       $customer_meta_array['user_name'] = $user_name;
       $customer_meta_array['user_email'] = $merged_user->user_email;
       update_user_meta( $merged_user->ID, '_wicket_membership_'.$membership_post_id, json_encode( $customer_meta_array) );
+      // Same as change-owner: the record now belongs to the winner only.
+      delete_user_meta( $orig_user_id, '_wicket_membership_'.$membership_post_id );
 
       if(!empty($customer_meta_array['membership_parent_order_id'])) {
         update_post_meta( $customer_meta_array['membership_parent_order_id'], '_wicket_membership_'.$customer_meta_array['membership_product_id'], json_encode( $customer_meta_array) );
@@ -1227,9 +1240,73 @@ class Admin_Controller {
           Helper::assign_preferred_payment_method_to_order($subscription);
         }
       }
+
+      $self->move_unpaid_switch_orders( $membership_post_id, $merged_user->ID );
     }
     Utilities::wc_log_mship_error(['Merged memberships', $merged, 'From user ID: '.$orig_user_id, 'To user UUID: '.$person_uuid]);
     return new \WP_REST_Response(['success' => $merged], 200);
+  }
+
+  /**
+   * Move the unpaid tier switch orders of a merged membership to its new owner.
+   *
+   * A paid switch order runs the switch only when its customer owns the membership. After a
+   * person merge the winner owns it, so a switch order left on the losing user would be paid
+   * and then skipped, with no membership. Moves the customer of each unpaid order with a line
+   * item `_membership_post_id_switch` = the membership, and of that order's subscriptions.
+   * No MDP writes.
+   *
+   * @global \wpdb $wpdb
+   *
+   * @param int $membership_post_id  The membership post that moved to the winner.
+   * @param int $user_id             The winning WordPress user ID.
+   *
+   * @return void
+   *
+   * @see Membership_Controller::should_trigger_order_switch()
+   * @see Admin_Controller::create_switch_order()
+   */
+  protected function move_unpaid_switch_orders( $membership_post_id, $user_id ) {
+    global $wpdb;
+
+    // Order items live in the same tables with or without HPOS, and the order API cannot
+    // search by line item meta.
+    $order_ids = $wpdb->get_col( $wpdb->prepare(
+      "SELECT DISTINCT items.order_id
+         FROM {$wpdb->prefix}woocommerce_order_items AS items
+         INNER JOIN {$wpdb->prefix}woocommerce_order_itemmeta AS meta ON meta.order_item_id = items.order_item_id
+        WHERE meta.meta_key = '_membership_post_id_switch' AND meta.meta_value = %s",
+      (string) $membership_post_id
+    ) );
+
+    foreach ( $order_ids as $order_id ) {
+      $order = wc_get_order( $order_id );
+      // The switch subscription also carries the item meta; it moves with its parent order below.
+      if ( empty( $order ) || ( function_exists( 'wcs_is_subscription' ) && wcs_is_subscription( $order ) ) ) {
+        continue;
+      }
+      // A paid switch order keeps the item meta as history; only an unpaid one can still run the switch.
+      if ( ! $order->has_status( [ 'checkout-draft', 'pending', 'on-hold', 'failed' ] ) || (int) $order->get_customer_id() === (int) $user_id ) {
+        continue;
+      }
+
+      $note = sprintf(
+        /* translators: %d: membership post ID. */
+        __( 'Customer updated on a person merge: membership #%d moved to this customer.', 'wicket-memberships' ),
+        (int) $membership_post_id
+      );
+      $order->set_customer_id( $user_id );
+      $order->save();
+      $order->add_order_note( $note );
+
+      if ( function_exists( 'wcs_get_subscriptions_for_order' ) ) {
+        foreach ( \wcs_get_subscriptions_for_order( $order, [ 'order_type' => 'parent' ] ) as $subscription ) {
+          $subscription->set_customer_id( $user_id );
+          $subscription->save();
+          $subscription->add_order_note( $note );
+        }
+      }
+    }
   }
 
   public static function switch_membership_request( $args) {

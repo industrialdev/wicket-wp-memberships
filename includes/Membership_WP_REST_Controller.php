@@ -478,7 +478,7 @@ class Membership_WP_REST_Controller extends \WP_REST_Controller {
   }
 
   /**
-   * Consume the MDP person merge webhook and move the merged person's memberships to the winner.
+   * Consume the MDP merge webhook and run every merge event in the batch.
    *
    * A merge request must carry a valid HMAC-SHA256 signature of the raw body, checked in
    * constant time. The MDP test ping (`"test": true`, sent when an endpoint is created or its
@@ -486,13 +486,21 @@ class Membership_WP_REST_Controller extends \WP_REST_Controller {
    * A failed check returns a generic 401. The response and the log never carry the
    * signature, the expected HMAC or the payload (WWID-2750).
    *
+   * The MDP sends up to 5 events per POST and retries a non-2xx reply, so every event is run
+   * and only a failed event gives a non-2xx reply. Each merge is safe to run again.
+   *
    * @param  \WP_REST_Request $request  Webhook request with the `X-WicketEvents-Signature` header.
-   * @return \WP_REST_Response
+   *
+   * @return \WP_REST_Response  200 with `results` (one per event), 500 with `results` when an
+   *                            event failed, 401 on a failed signature check.
+   *
+   * @see Membership_WP_REST_Controller::process_merge_event()
    */
   public function memberships_merge_webhook_consumer( \WP_REST_Request $request ) {
     $header = 'X-WicketEvents-Signature';
     $signature = $request->get_header( $header );
     $response = new WP_REST_Response(['error' => 'Authentication error.'], 401);
+    $results = [];
     if(!empty($signature)) {
       $mship_options = get_option( 'wicket_membership_plugin_options' );
       $key = $mship_options['wicket_mship_membership_merge_key'];
@@ -502,26 +510,67 @@ class Membership_WP_REST_Controller extends \WP_REST_Controller {
         $response = new WP_REST_Response(['success' => 'Caught a test request'], 200);
       } else if( !empty($payload) && hash_equals( hash_hmac('sha256', $payload, $key), $signature ) ) {
         $merge_data = json_decode($payload, true);
-        $merge_data = $merge_data['events'][0];
-        $merge_from = $merge_data['relationships']['source_person']['data']['id'];
-        if(empty($merge_from)) {
-          $merge_from = $merge_data['relationships']['other_person']['data']['id'];
+        foreach ( (array) ( $merge_data['events'] ?? [] ) as $event ) {
+          $results[] = $this->process_merge_event( (array) $event );
         }
-        $merge_to = $merge_data['attributes']['uuid'];
-        $user = get_user_by('login', $merge_from);
-        if(empty($user)) {
-          $response = new WP_REST_Response(['error' => 'Merge from user not found with uuid'], 400);
-        } else {
-          $response = Admin_Controller::update_memberships_owner( $user->ID, $merge_to);
-        }  
-      }  
+        $failed = in_array( 'failed', array_column( $results, 'result' ), true );
+        $response = new WP_REST_Response( [ 'results' => $results ], $failed ? 500 : 200 );
+      }
     }
     Utilities::wc_log_mship_error( ['Merge Webhook Run' => [
-      'merge_from' => $merge_from,
-      'merge_to' => $merge_to,
-      'response' => $response->get_data()]
-    ] );
+      'status' => $response->get_status(),
+      'results' => $results,
+    ]] );
     return rest_ensure_response( $response );
+  }
+
+  /**
+   * Run one merge webhook event.
+   *
+   * Selects the handler by `event_type`. The `people.merged` payload has not been captured yet,
+   * so an event with no type and a `source_person` or `other_person` relationship is also read
+   * as a person merge, as before. Other event types are skipped.
+   *
+   * @param  array<string, mixed> $event  One item of the webhook `events` array.
+   *
+   * @return array{event_type: string, from: string, to: string, result: string}  `result` is
+   *         `merged`, `nothing_to_move`, `skipped` or `failed`. Carries only the type and UUIDs,
+   *         so it is safe to log and to return.
+   *
+   * @see Admin_Controller::update_memberships_owner()
+   */
+  private function process_merge_event( array $event ): array {
+    $relationships = $event['relationships'] ?? [];
+    $result = [
+      'event_type' => (string) ( $event['event_type'] ?? '' ),
+      'from'       => (string) ( $relationships['source_person']['data']['id'] ?? $relationships['other_person']['data']['id'] ?? '' ),
+      'to'         => (string) ( $event['attributes']['uuid'] ?? '' ),
+      'result'     => 'skipped',
+    ];
+
+    $is_person_merge = 'people.merged' === $result['event_type']
+      || ( '' === $result['event_type'] && '' !== $result['from'] );
+    if ( ! $is_person_merge ) {
+      return $result;
+    }
+
+    // A losing person with no WordPress user has nothing to move; a non-2xx reply would only
+    // make the MDP retry the same event.
+    $user = '' !== $result['from'] ? get_user_by( 'login', $result['from'] ) : false;
+    if ( empty( $user ) || '' === $result['to'] ) {
+      $result['result'] = 'nothing_to_move';
+      return $result;
+    }
+
+    try {
+      $data = Admin_Controller::update_memberships_owner( $user->ID, $result['to'] )->get_data();
+      $result['result'] = empty( $data['success'] ) ? 'nothing_to_move' : 'merged';
+    } catch ( \Throwable $e ) {
+      $result['result'] = 'failed';
+      Utilities::wc_log_mship_error( [ 'Merge event failed', $result, $e->getMessage() ] );
+    }
+
+    return $result;
   }
 
   public function delete_all_person_memberships( \WP_REST_Request $request ) {
