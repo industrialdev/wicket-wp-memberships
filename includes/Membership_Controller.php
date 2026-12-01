@@ -4166,66 +4166,62 @@ function get_item_data ( $other_data, $cart_item ) {
     return [ 'results' => $members_list, 'page' => $page, 'posts_per_page' => $posts_per_page, 'count' => $total_unique ];
   }
 
+  /**
+   * Get every MDP tier's name and, optionally, its local membership count.
+   *
+   * Backs GET /membership_tier_info. The tier list page, the config tier list,
+   * the tier editor and the member list all read from this, keyed by tier UUID.
+   *
+   * Counts come from one grouped SQL query instead of loading every membership
+   * post and its meta: the old approach scaled with total memberships and ran
+   * once per tier row, which made the tier list page crawl on large sites.
+   *
+   * @see atlas://packages/wicket-wp-memberships.md
+   *
+   * @param array $tier_uuids Ignored. Every MDP tier is always returned; kept so
+   *                          existing callers keep working.
+   * @param array $properties Extra properties to include. Supports 'count'.
+   *
+   * @return array{tier_data: array<string, array{name: mixed, count?: int}>}
+   */
   public static function get_tier_info( $tier_uuids, $properties = [] ) {
-    $self = new self();
-    $mship_tier_array = [];
-    if(! is_array( $properties ) ) {
+    global $wpdb;
+
+    if ( ! is_array( $properties ) ) {
       $properties = [];
     }
-    $alltiers = get_individual_memberships();
-    $all_tiers = array_reduce($alltiers['data'], function($acc, $item) {
-      $acc[$item['id']] = $item;
-      return $acc;
-    }, []);
-    //if(! is_array( $tier_uuids ) ) {
-      $tier_uuids = array_keys($all_tiers);
-    //}
-    if( in_array( 'count', $properties ) ) {
-      $args = array(
-        'post_type' => $self->membership_cpt_slug,
-        'post_status' => 'publish',
-        'posts_per_page' => -1,
-      );
-        $args['meta_query'] = array(
-          'relation' => 'OR',
-      );
 
-      foreach ($tier_uuids as $tier_uuid) {
-          $tier_arg = array(
-              'key'     => 'membership_tier_uuid',
-              'value'   => $tier_uuid,
-              'compare' => '='
-          );
-          $args['meta_query'][] = $tier_arg;
-      }
-      $tiers = new \WP_Query( $args );
-      foreach( $tiers->posts as $tier ) {
-        $tier_meta = get_post_meta( $tier->ID );
-        $tier->meta = array_map( function( $item ) {
-            return $item[0];
-        }, $tier_meta);
-      }
+    $all_tiers = [];
+    $mdp_tiers = get_individual_memberships();
+    foreach ( $mdp_tiers['data'] ?? [] as $item ) {
+      $all_tiers[ $item['id'] ] = $item;
     }
-    foreach( $tiers->posts as $tier ) {
-      $mship_tier_array[ $tier->meta['membership_tier_uuid'] ]['name']  = $all_tiers[ $tier->meta['membership_tier_uuid'] ]['attributes']['name'];
-      if( in_array( 'count', $properties ) ) {
-        if( ! isset( $mship_tiers[$tier->meta['membership_tier_uuid']] )) {
-          $mship_tiers[$tier->meta['membership_tier_uuid']] = 0;
-        }
-        $mship_tiers[$tier->meta['membership_tier_uuid']] = $mship_tiers[$tier->meta['membership_tier_uuid']] + 1;
-        $mship_tier_array[ $tier->meta['membership_tier_uuid'] ]['count'] = $mship_tiers[ $tier->meta['membership_tier_uuid']];
+
+    $counts = [];
+    if ( in_array( 'count', $properties, true ) ) {
+      $rows = $wpdb->get_results( $wpdb->prepare(
+        "SELECT pm.meta_value AS tier_uuid, COUNT( DISTINCT p.ID ) AS member_count
+          FROM {$wpdb->posts} p
+          INNER JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID AND pm.meta_key = 'membership_tier_uuid'
+          WHERE p.post_type = %s AND p.post_status = 'publish'
+          GROUP BY pm.meta_value",
+        Helper::get_membership_cpt_slug()
+      ) );
+
+      foreach ( $rows as $row ) {
+        $counts[ $row->tier_uuid ] = (int) $row->member_count;
       }
     }
 
-    foreach( $all_tiers as $key => $tier_item ) {
-      if( ! array_key_exists( $key, $mship_tier_array ) && in_array( $key, $tier_uuids )) {
-        $mship_tier_array[ $key ]['name'] = $tier_item['attributes']['name'];
-        if( in_array( 'count', $properties ) ) {
-          $mship_tier_array[ $key ]['count'] = 0;
-        }
+    $mship_tier_array = [];
+    foreach ( $all_tiers as $uuid => $tier_item ) {
+      $mship_tier_array[ $uuid ]['name'] = $tier_item['attributes']['name'];
+      if ( in_array( 'count', $properties, true ) ) {
+        $mship_tier_array[ $uuid ]['count'] = $counts[ $uuid ] ?? 0;
       }
     }
-    return ['tier_data' => $mship_tier_array];
+
+    return [ 'tier_data' => $mship_tier_array ];
   }
 
 

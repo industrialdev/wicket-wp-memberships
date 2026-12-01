@@ -110,9 +110,11 @@ class Membership_Tier_CPT_Hooks {
     $all_tier_product_ids = Membership_Tier::get_all_tier_product_ids();
     $all_tier_product_variation_ids = Membership_Tier::get_all_tier_product_variation_ids();
 
-    // Exclude variable and variable-subscription product IDs from the list
+    // Exclude variable and variable-subscription product IDs from the list.
+    // Reads only the cached product type: wc_get_product() hydrated a full product per ID just
+    // for this check, and fatals on a product that has since been deleted.
     $all_tier_product_ids = array_filter( $all_tier_product_ids, function( $product_id ) {
-      return ! wc_get_product( $product_id )->is_type( [ 'variable', 'variable-subscription' ] );
+      return ! in_array( \WC_Product_Factory::get_product_type( $product_id ), [ 'variable', 'variable-subscription' ], true );
     });
 
     /**

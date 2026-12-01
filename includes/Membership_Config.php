@@ -331,6 +331,17 @@ class Membership_Config {
     return $utc_date->format('c');
   }
 
+  /**
+   * End date of a calendar-cycle membership: the end of the season that contains its start.
+   *
+   * A new membership starts today; a renewal starts the day after the current membership ends.
+   * When no season contains the start, the term runs one year. The result goes through the
+   * `wicket_mship_seasonal_end_date` filter.
+   *
+   * @param  array  $membership  Membership being renewed (needs membership_ends_at); empty for a new membership.
+   *
+   * @return string  End date, ISO 8601 in UTC.
+   */
   private function get_seasonal_end_date( $membership = [] ) {
     // Get MDP timezone, fallback to UTC
     $mdp_timezone = Utilities::get_mdp_timezone();
@@ -378,7 +389,28 @@ class Membership_Config {
     }
 
     // Extract date string and use get_mdp_day_end helper for consistency
-    return $selected_end_dt->setTimezone( new \DateTimeZone('UTC') )->format('c');
+    $end_date = $selected_end_dt->setTimezone( new \DateTimeZone('UTC') )->format('c');
+
+    /**
+     * Filters the end date of a calendar-cycle membership.
+     *
+     * Lets a site give some members a term the season list can't express: seasons can't
+     * overlap, so e.g. a late-season join that should run to the end of the next season
+     * needs this. The grace period and early-renewal dates are derived from the returned
+     * value, and it becomes the subscription's next payment date.
+     *
+     * Fires wherever get_membership_dates() runs on a calendar cycle: order processing (new
+     * memberships and renewals) and admin status changes that recalculate dates. Not for
+     * anniversary cycles, bundles (Membership_Bundle_Config) or imports with an explicit start
+     * (get_membership_dates_for_start()).
+     *
+     * @since 1.0.123
+     *
+     * @param string $end_date        End date, ISO 8601 in UTC. Use Utilities::get_mdp_day_end() to build one.
+     * @param array  $membership      Membership being renewed; empty for a new membership.
+     * @param int    $config_post_id  Membership config post ID.
+     */
+    return apply_filters( 'wicket_mship_seasonal_end_date', $end_date, $membership, (int) $this->post_id );
   }
 
   /**
