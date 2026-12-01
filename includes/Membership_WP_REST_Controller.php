@@ -731,6 +731,10 @@ public function get_membership_dates( \WP_REST_Request $request ) {
       'numberposts' => -1,
       'orderby'     => 'title',
       'order'       => 'ASC',
+      // Only IDs and titles are returned, so skip priming meta and terms for every page;
+      // on sites with page builders that meta load dwarfs the query itself.
+      'update_post_meta_cache' => false,
+      'update_post_term_cache' => false,
     ) );
 
     // Re-enable WP Private Content Plus (WPCP) restriction checks now that our query is done.
