@@ -490,8 +490,10 @@ const CreateMembershipTier = ({ tierCptSlug, configCptSlug, tierListUrl, postId,
 			setWpPagesOptions(options);
 		});
 
-		// Fetch Local Membership Tiers Posts
-		apiFetch({ path: addQueryArgs(`${API_URL}/${tierCptSlug}`, { status: 'publish' }) }).then((tiers) => {
+		// Fetch Local Membership Tiers Posts. Only id and title feed the picker: requesting the full
+		// post runs ACF, links and every REST field per tier, which made this the slowest call on
+		// the page. per_page lifts the REST default of 10, which silently cut longer tier lists short.
+		apiFetch({ path: addQueryArgs(`${API_URL}/${tierCptSlug}`, { status: 'publish', per_page: 100, _fields: 'id,title' }) }).then((tiers) => {
 			let options = tiers.map((tier) => {
 				const decodedTitle = he.decode(tier.title.rendered);
 				return {
@@ -503,8 +505,8 @@ const CreateMembershipTier = ({ tierCptSlug, configCptSlug, tierListUrl, postId,
 			setWpTierOptions(options);
 		});
 
-		// Fetch Membership Configs
-		apiFetch({ path: addQueryArgs(`${API_URL}/${configCptSlug}`, { status: 'publish' }) }).then((configs) => {
+		// Fetch Membership Configs, limited to the fields the picker reads (same reasons as above).
+		apiFetch({ path: addQueryArgs(`${API_URL}/${configCptSlug}`, { status: 'publish', per_page: 100, _fields: 'id,title,multi_tier_renewal,cycle_data' }) }).then((configs) => {
 			let options = configs.map((config) => {
         let multitier = '';
 				const decodedTitle = he.decode(config.title.rendered);
