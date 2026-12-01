@@ -27,6 +27,9 @@ namespace Wicket_Memberships;
  *     eligible_tier_ids      int[]   Post IDs of eligible Membership_Tier posts.
  *                                    Empty (default) = all active individual
  *                                    tiers eligible.
+ *     allow_grace_period_members int 1 | 0. Whether a standalone membership
+ *                                    in grace period may be added to a bundle.
+ *                                    Missing = 0 (off).
  */
 class Membership_Bundle_Config {
 
@@ -651,6 +654,36 @@ class Membership_Bundle_Config {
     $eligible_tier_ids = $this->get_eligible_tier_ids();
 
     return empty( $eligible_tier_ids ) || in_array( (int) $tier_post_id, $eligible_tier_ids, true );
+  }
+
+  /**
+   * Whether standalone memberships in grace period may be added to a bundle using this config.
+   *
+   * Defaults to false when the setting has never been saved, so existing
+   * configs keep their current behavior.
+   *
+   * @return bool
+   */
+  public function allows_grace_period_members() {
+    $value = $this->bundle_config_data['allow_grace_period_members'] ?? 0;
+
+    return $value === true || $value === 1 || $value === '1';
+  }
+
+  /**
+   * Null-safe grace-period check against a bundle's linked config.
+   *
+   * Membership_Bundle::get_config() returns false when a bundle has no config
+   * linked, or the linked config post is invalid — treat that as "not allowed"
+   * (the off default).
+   *
+   * @param Membership_Bundle $bundle Bundle to resolve the config from.
+   * @return bool
+   */
+  public static function bundle_allows_grace_period_members( Membership_Bundle $bundle ) {
+    $config = $bundle->get_config();
+
+    return $config instanceof self && $config->allows_grace_period_members();
   }
 
   /**

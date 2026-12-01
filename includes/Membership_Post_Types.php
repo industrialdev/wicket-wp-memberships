@@ -1691,6 +1691,10 @@ class Membership_Post_Types {
               ),
               'description' => 'Post IDs of individual Membership_Tier posts eligible for this bundle config. Empty means all active individual tiers are eligible.',
             ),
+            'allow_grace_period_members' => array(
+              'type'        => 'integer',
+              'description' => 'Whether standalone memberships in grace period may be added to the bundle: 1 | 0. Missing is treated as 0.',
+            ),
             'renewal_form_page_id'     => array(
               'type'        => 'integer',
               'description' => 'Renewal Form Page Post ID (required when renewal_type is form_page)',

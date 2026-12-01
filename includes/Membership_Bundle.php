@@ -389,7 +389,7 @@ class Membership_Bundle {
    * @return array Each entry: membership_post_id, tier_post_id, tier_name, starts_at, ends_at, status.
    */
   public function get_eligible_memberships_for_user( int $user_id ): array {
-    $valid_statuses = self::EXISTING_MEMBER_STATUSES;
+    $valid_statuses = $this->get_convertible_membership_statuses();
 
     $posts = get_posts( [
       'post_type'      => Helper::get_membership_cpt_slug(),
@@ -664,6 +664,24 @@ class Membership_Bundle {
   }
 
   /**
+   * Statuses an existing standalone membership may have to be converted into a seat of this bundle.
+   *
+   * The base list is always allowed. Grace period is added only when the
+   * bundle's config opts in (off when the setting is missing).
+   *
+   * @return string[]
+   */
+  private function get_convertible_membership_statuses(): array {
+    $statuses = self::EXISTING_MEMBER_STATUSES;
+
+    if ( Membership_Bundle_Config::bundle_allows_grace_period_members( $this ) ) {
+      $statuses[] = Wicket_Memberships::STATUS_GRACE;
+    }
+
+    return $statuses;
+  }
+
+  /**
    * Assert a membership can be converted into a seat via add_member()'s existing path:
    * a standalone individual membership with a user, in a pending/active/delayed status.
    * Mirrors the filter in get_eligible_memberships_for_user().
@@ -700,9 +718,12 @@ class Membership_Bundle {
     }
 
     $status = get_post_meta( $membership_post_id, 'membership_status', true );
-    if ( ! \in_array( $status, self::EXISTING_MEMBER_STATUSES, true ) ) {
+    if ( ! \in_array( $status, $this->get_convertible_membership_statuses(), true ) ) {
       Wicket()->log()->error( 'Membership_Bundle::add_member: existing membership status does not allow conversion', $log_context + [ 'status' => $status ] );
-      return new \WP_Error( 'invalid_membership_status', __( 'Only a pending, active, or delayed membership can be added to a membership bundle.', 'wicket-memberships' ) );
+      $message = Membership_Bundle_Config::bundle_allows_grace_period_members( $this )
+        ? __( 'Only a pending, active, delayed, or grace period membership can be added to a membership bundle.', 'wicket-memberships' )
+        : __( 'Only a pending, active, or delayed membership can be added to a membership bundle.', 'wicket-memberships' );
+      return new \WP_Error( 'invalid_membership_status', $message );
     }
 
     return null;

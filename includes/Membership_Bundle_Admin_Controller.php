@@ -343,6 +343,7 @@ class Membership_Bundle_Admin_Controller {
       'mdp_link'       => $mdp_link,
       'bundle_mdp_link' => $bundle_mdp_link,
       'eligible_tier_ids' => $config ? $config->get_eligible_tier_ids() : [],
+      'allow_grace_period_members' => $config ? $config->allows_grace_period_members() : false,
     ];
   }
 
