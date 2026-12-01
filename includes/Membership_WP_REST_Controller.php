@@ -478,7 +478,7 @@ class Membership_WP_REST_Controller extends \WP_REST_Controller {
   }
 
   /**
-   * Consume the MDP merge webhook and run every merge event in the batch.
+   * Consume the MDP merge webhook and run every person and organization merge event in the batch.
    *
    * A merge request must carry a valid HMAC-SHA256 signature of the raw body, checked in
    * constant time. The MDP test ping (`"test": true`, sent when an endpoint is created or its
@@ -527,9 +527,11 @@ class Membership_WP_REST_Controller extends \WP_REST_Controller {
   /**
    * Run one merge webhook event.
    *
-   * Selects the handler by `event_type`. The `people.merged` payload has not been captured yet,
-   * so an event with no type and a `source_person` or `other_person` relationship is also read
-   * as a person merge, as before. Other event types are skipped.
+   * Selects the handler by `event_type`. `organizations.merged` gives the winning org in
+   * `attributes.uuid` (also `id`) and the losing org in `relationships.source_organization`. The
+   * `people.merged` payload has not been captured yet, so an event with no type and a
+   * `source_person` or `other_person` relationship is also read as a person merge, as before.
+   * Other event types are skipped.
    *
    * @param  array<string, mixed> $event  One item of the webhook `events` array.
    *
@@ -538,6 +540,7 @@ class Membership_WP_REST_Controller extends \WP_REST_Controller {
    *         so it is safe to log and to return.
    *
    * @see Admin_Controller::update_memberships_owner()
+   * @see Admin_Controller::update_memberships_organization()
    */
   private function process_merge_event( array $event ): array {
     $relationships = $event['relationships'] ?? [];
@@ -547,6 +550,23 @@ class Membership_WP_REST_Controller extends \WP_REST_Controller {
       'to'         => (string) ( $event['attributes']['uuid'] ?? '' ),
       'result'     => 'skipped',
     ];
+
+    if ( 'organizations.merged' === $result['event_type'] ) {
+      $result['from'] = (string) ( $relationships['source_organization']['data']['id'] ?? '' );
+      $result['to']   = (string) ( $event['attributes']['uuid'] ?? $event['id'] ?? '' );
+      if ( '' === $result['from'] || '' === $result['to'] ) {
+        $result['result'] = 'nothing_to_move';
+        return $result;
+      }
+      try {
+        $data = Admin_Controller::update_memberships_organization( $result['from'], $result['to'] )->get_data();
+        $result['result'] = ( ! empty( $data['success'] ) || ! empty( $data['line_items'] ) ) ? 'merged' : 'nothing_to_move';
+      } catch ( \Throwable $e ) {
+        $result['result'] = 'failed';
+        Utilities::wc_log_mship_error( [ 'Merge event failed', $result, $e->getMessage() ] );
+      }
+      return $result;
+    }
 
     $is_person_merge = 'people.merged' === $result['event_type']
       || ( '' === $result['event_type'] && '' !== $result['from'] );

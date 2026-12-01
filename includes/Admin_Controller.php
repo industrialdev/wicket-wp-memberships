@@ -1309,6 +1309,127 @@ class Admin_Controller {
     }
   }
 
+  /**
+   * Move the local membership records of a merged organization to the winning organization.
+   *
+   * The MDP keeps every org membership UUID on an org merge and only relinks it to the winning
+   * org, so this changes WordPress data only and writes nothing to the MDP. For each membership
+   * post on the losing org it moves `org_uuid`, `org_name` and `org_location` on the post, its
+   * member copy and its order and subscription copies, and adds an order note. It then moves
+   * `_org_uuid` on every order line item that still names the losing org, so renewals and unpaid
+   * orders complete on the winning org, and deletes the losing org's cached `org_data_` option,
+   * which would otherwise keep answering for an org the MDP no longer has. Bundles are not moved.
+   * Safe to run again: a second run finds nothing on the losing org.
+   *
+   * @global \wpdb $wpdb
+   *
+   * @param string $from_org_uuid  MDP UUID of the losing (merged away) organization.
+   * @param string $to_org_uuid    MDP UUID of the winning organization.
+   *
+   * @return \WP_REST_Response  200 with `success` = the moved membership post IDs and `line_items`
+   *                            = the number of line items moved; 200 with `error` when the two
+   *                            UUIDs are missing or the same.
+   *
+   * @see atlas://proposals/feature-membership-merge-webhook-org-support.md
+   */
+  public static function update_memberships_organization( string $from_org_uuid, string $to_org_uuid ): \WP_REST_Response {
+    global $wpdb;
+    $self = new self();
+
+    if ( '' === $from_org_uuid || '' === $to_org_uuid || $from_org_uuid === $to_org_uuid ) {
+      return new \WP_REST_Response( [ 'error' => 'An organization merge needs two different organization UUIDs.' ], 200 );
+    }
+
+    $memberships = get_posts( [
+      'post_type'      => $self->membership_cpt_slug,
+      'post_status'    => 'any',
+      'posts_per_page' => -1,
+      'meta_query'     => [ [ 'key' => 'org_uuid', 'value' => $from_org_uuid, 'compare' => '=' ] ],
+    ] );
+
+    $moved = [];
+    if ( $memberships ) {
+      // Read the winner once, and only when there is something to move. An empty name (MDP not
+      // reachable) keeps the stored name rather than blanking it; the UUID still moves.
+      $org  = Helper::get_org_data( $to_org_uuid );
+      $name = (string) ( $org['name'] ?? '' );
+      $org_fields = [ 'org_uuid' => $to_org_uuid ];
+      if ( '' !== $name ) {
+        $org_fields['org_name']     = $name;
+        $org_fields['org_location'] = (string) ( $org['location'] ?? '' );
+      }
+
+      foreach ( $memberships as $membership ) {
+        $membership_post_id = $membership->ID;
+        foreach ( $org_fields as $key => $value ) {
+          update_post_meta( $membership_post_id, $key, $value );
+        }
+
+        $user_id    = (int) get_post_meta( $membership_post_id, 'user_id', true );
+        $product_id = get_post_meta( $membership_post_id, 'membership_product_id', true );
+        $copies     = [ [ 'user', $user_id, '_wicket_membership_' . $membership_post_id ] ];
+        foreach ( [ 'membership_parent_order_id', 'membership_subscription_id' ] as $holder ) {
+          $holder_id = (int) get_post_meta( $membership_post_id, $holder, true );
+          if ( $holder_id && $product_id ) {
+            $copies[] = [ 'post', $holder_id, '_wicket_membership_' . $product_id ];
+          }
+        }
+        foreach ( $copies as [ $type, $object_id, $key ] ) {
+          if ( ! $object_id ) {
+            continue;
+          }
+          $record = json_decode( (string) get_metadata( $type, $object_id, $key, true ), true );
+          if ( ! is_array( $record ) ) {
+            continue;
+          }
+          // Records use the post meta names or the order-processing names, depending on who wrote them.
+          foreach ( [ 'org_uuid' => 'organization_uuid', 'org_name' => 'organization_name', 'org_location' => 'organization_location' ] as $post_key => $order_key ) {
+            if ( ! isset( $org_fields[ $post_key ] ) ) {
+              continue;
+            }
+            foreach ( [ $post_key, $order_key ] as $record_key ) {
+              if ( array_key_exists( $record_key, $record ) ) {
+                $record[ $record_key ] = $org_fields[ $post_key ];
+              }
+            }
+          }
+          // Slashed so the JSON escapes survive WordPress unslashing the meta value.
+          update_metadata( $type, $object_id, $key, wp_slash( wp_json_encode( $record ) ) );
+        }
+
+        $note = sprintf(
+          /* translators: 1: membership post ID, 2: losing org UUID, 3: winning org UUID. */
+          __( 'Organization merge: membership #%1$d moved from organization %2$s to %3$s.', 'wicket-memberships' ),
+          (int) $membership_post_id,
+          $from_org_uuid,
+          $to_org_uuid
+        );
+        foreach ( [ 'membership_parent_order_id', 'membership_subscription_id' ] as $holder ) {
+          $holder_order = wc_get_order( (int) get_post_meta( $membership_post_id, $holder, true ) );
+          if ( $holder_order ) {
+            $holder_order->add_order_note( $note );
+          }
+        }
+        $moved[] = $membership_post_id;
+      }
+    }
+
+    // Order item meta sits in the same table with or without HPOS. One pass covers parent orders,
+    // subscriptions, switch replacement subscriptions, renewal orders and unpaid orders alike.
+    $item_ids = $wpdb->get_col( $wpdb->prepare(
+      "SELECT order_item_id FROM {$wpdb->prefix}woocommerce_order_itemmeta WHERE meta_key = '_org_uuid' AND meta_value = %s",
+      $from_org_uuid
+    ) );
+    foreach ( $item_ids as $item_id ) {
+      wc_update_order_item_meta( (int) $item_id, '_org_uuid', $to_org_uuid );
+    }
+
+    delete_option( 'org_data_' . $from_org_uuid );
+
+    Utilities::wc_log_mship_error( [ 'Merged organization', [ 'from' => $from_org_uuid, 'to' => $to_org_uuid, 'memberships' => $moved, 'line_items' => count( $item_ids ) ] ] );
+    return new \WP_REST_Response( [ 'success' => $moved, 'line_items' => count( $item_ids ) ], 200 );
+  }
+
   public static function switch_membership_request( $args) {
     $self = new self();
     $switch_post_id = $args['switch_post_id'];
