@@ -424,6 +424,12 @@ class Membership_Bundle {
         continue;
       }
 
+      // Site-level rules run last, only on memberships our own rules already allow.
+      $person_uuid = self::resolve_membership_person_uuid( $membership_post_id, $user_id );
+      if ( '' !== $person_uuid && ! $this->is_person_eligible( $person_uuid, $tier_post_id, $membership_post_id ) ) {
+        continue;
+      }
+
       $memberships[] = [
         'membership_post_id' => $membership_post_id,
         'tier_post_id'       => $tier_post_id,
@@ -664,6 +670,96 @@ class Membership_Bundle {
   }
 
   /**
+   * Resolve the MDP person UUID behind a membership record.
+   *
+   * Prefers the membership's own stored UUID and falls back to the WP user's
+   * login, which is the person UUID for users created from the MDP.
+   *
+   * @param int $membership_post_id Membership post ID.
+   * @param int $fallback_user_id   WP user ID to resolve from when the membership has no stored UUID.
+   * @return string Person UUID, or an empty string when it cannot be resolved.
+   */
+  public static function resolve_membership_person_uuid( int $membership_post_id, int $fallback_user_id = 0 ): string {
+    $person_uuid = (string) get_post_meta( $membership_post_id, 'membership_user_uuid', true );
+    if ( '' !== $person_uuid ) {
+      return $person_uuid;
+    }
+
+    $user_id = (int) get_post_meta( $membership_post_id, 'user_id', true );
+    $user    = get_userdata( $user_id > 0 ? $user_id : $fallback_user_id );
+
+    return $user ? (string) $user->user_login : '';
+  }
+
+  /**
+   * Whether the site's own rules allow this person to join this bundle.
+   *
+   * This is the person-level counterpart to Membership_Bundle_Config::is_tier_eligible_for_bundle().
+   * It runs the `wicket_mship_bundle_tier_eligibility_status` filter, the same hook the member
+   * portal's Add Member modal uses, with the default 'eligible'. A callback may return the
+   * portal's text states or a plain boolean:
+   *   - 'eligible' or true                    => eligible
+   *   - 'not_eligible', 'in_bundle' or false  => not eligible
+   *   - anything else (e.g. null)             => ignored, eligible
+   *
+   * Call this only after the plugin's own rules have passed. It is meant for a site to narrow
+   * eligibility (e.g. require an MDP person status), so a true result must never override a
+   * failed built-in rule. A callback that throws is logged and treated as not eligible.
+   *
+   * Filter arguments: string $status, array $tier_row, string $person_uuid, int $user_id
+   * (0 when the person has no WP user yet), int $bundle_post_id, ?\WP_Post $membership_post
+   * (null when no membership exists yet). $tier_row mirrors the portal's row; its 'products'
+   * list is always empty here.
+   *
+   * @param string   $person_uuid        MDP person UUID.
+   * @param int      $tier_post_id       Post ID of the individual Membership_Tier.
+   * @param int|null $membership_post_id Existing membership being converted, if any.
+   * @return bool
+   */
+  public function is_person_eligible( string $person_uuid, int $tier_post_id, ?int $membership_post_id = null ): bool {
+    $membership_post = $membership_post_id ? get_post( $membership_post_id ) : null;
+    $raw_status      = $membership_post ? (string) get_post_meta( $membership_post->ID, 'membership_status', true ) : null;
+    $status_names    = Helper::get_all_status_names();
+    $local_user      = get_user_by( 'login', $person_uuid );
+
+    $tier_row = [
+      'id'                      => $tier_post_id,
+      'name'                    => wp_specialchars_decode( get_the_title( $tier_post_id ) ),
+      'products'                => [],
+      'eligibility_status'      => 'eligible',
+      'membership_status'       => $raw_status,
+      'membership_status_label' => $raw_status && isset( $status_names[ $raw_status ] ) ? $status_names[ $raw_status ]['name'] : null,
+      'starts_at'               => $membership_post ? get_post_meta( $membership_post->ID, 'membership_starts_at', true ) : null,
+      'ends_at'                 => $membership_post ? get_post_meta( $membership_post->ID, 'membership_ends_at', true ) : null,
+    ];
+
+    try {
+      $filtered = apply_filters(
+        'wicket_mship_bundle_tier_eligibility_status',
+        'eligible',
+        $tier_row,
+        $person_uuid,
+        $local_user ? (int) $local_user->ID : 0,
+        $this->post_id,
+        $membership_post instanceof \WP_Post ? $membership_post : null
+      );
+    } catch ( \Throwable $e ) {
+      Wicket()->log()->error( 'Membership_Bundle::is_person_eligible: eligibility filter callback threw, treating as not eligible', [
+        'source'       => 'wicket-memberships',
+        'post_id'      => $this->post_id,
+        'person_uuid'  => $person_uuid,
+        'tier_post_id' => $tier_post_id,
+        'error'        => $e->getMessage(),
+      ] );
+
+      return false;
+    }
+
+    // A rejection is an explicit 'not_eligible', 'in_bundle' or false; any other value is ignored.
+    return ! ( false === $filtered || \in_array( $filtered, [ 'not_eligible', 'in_bundle' ], true ) );
+  }
+
+  /**
    * Statuses an existing standalone membership may have to be converted into a seat of this bundle.
    *
    * The base list is always allowed. Grace period is added only when the
@@ -671,7 +767,7 @@ class Membership_Bundle {
    *
    * @return string[]
    */
-  private function get_convertible_membership_statuses(): array {
+  public function get_convertible_membership_statuses(): array {
     $statuses = self::EXISTING_MEMBER_STATUSES;
 
     if ( Membership_Bundle_Config::bundle_allows_grace_period_members( $this ) ) {

@@ -948,6 +948,15 @@ class Membership_Bundle_Admin_Controller {
       ];
     }
 
+    // The site's own rules (e.g. an MDP person status) run after the plugin's checks and can only narrow eligibility.
+    $person_uuid = $mode === 'existing' && $existing_membership_post_id
+      ? Membership_Bundle::resolve_membership_person_uuid( $existing_membership_post_id )
+      : sanitize_text_field( $params['person_uuid'] ?? '' );
+
+    if ( '' !== $person_uuid && ! $bundle->is_person_eligible( $person_uuid, $tier_post_id, $existing_membership_post_id ) ) {
+      return [ 'error' => 'This person could not be confirmed as eligible for this membership bundle.', 'code' => 'person_not_eligible' ];
+    }
+
     // For existing mode, derive product/variation from the existing membership
     // when the caller doesn't supply them — avoids requiring the frontend to
     // know whether membership_product_id is a parent or variation ID.
@@ -967,7 +976,6 @@ class Membership_Bundle_Admin_Controller {
     $user_id = null;
 
     if ( $mode === 'new' ) {
-      $person_uuid = sanitize_text_field( $params['person_uuid'] ?? '' );
       // Resolve or create the WP user from the MDP person UUID.
       // In bypass mode skip MDP and resolve against local WP only.
       if ( $bundle->bypass_wicket ) {
