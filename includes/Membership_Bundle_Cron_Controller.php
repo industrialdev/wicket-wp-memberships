@@ -287,12 +287,24 @@ class Membership_Bundle_Cron_Controller {
     }
   }
 
+  /**
+   * Record a failed bundle renewal batch on both bundle terms.
+   *
+   * Adds `failed_at` and `error` to the `membership_renewal_processing` JSON meta of the old and
+   * the new bundle post, keeping what is already there.
+   *
+   * @param int    $old_bundle_post_id  Bundle post of the term being renewed.
+   * @param int    $new_bundle_post_id  Bundle post of the new term.
+   * @param string $error_message       Why the batch failed.
+   *
+   * @return void
+   */
   private static function mark_renewal_processing_failed( int $old_bundle_post_id, int $new_bundle_post_id, string $error_message ): void {
     foreach ( [ $old_bundle_post_id, $new_bundle_post_id ] as $post_id ) {
       $pm               = json_decode( get_post_meta( $post_id, 'membership_renewal_processing', true ), true ) ?: [];
       $pm['failed_at']  = current_time( 'c' );
       $pm['error']      = $error_message;
-      update_post_meta( $post_id, 'membership_renewal_processing', wp_json_encode( $pm ) );
+      Helper::update_json_meta( 'post', $post_id, 'membership_renewal_processing', $pm );
     }
   }
 
@@ -389,7 +401,7 @@ class Membership_Bundle_Cron_Controller {
     foreach ( [ $old_bundle_post_id, $new_bundle_post_id ] as $post_id ) {
       $pm = json_decode( get_post_meta( $post_id, 'membership_renewal_processing', true ), true ) ?: [];
       $pm['offset'] = $offset;
-      update_post_meta( $post_id, 'membership_renewal_processing', wp_json_encode( $pm ) );
+      Helper::update_json_meta( 'post', $post_id, 'membership_renewal_processing', $pm );
     }
 
     $processed = 0;
@@ -529,7 +541,7 @@ class Membership_Bundle_Cron_Controller {
       foreach ( [ $old_bundle_post_id, $new_bundle_post_id ] as $post_id ) {
         $pm               = json_decode( get_post_meta( $post_id, 'membership_renewal_processing', true ), true ) ?: [];
         $pm['errors']     = array_merge( $pm['errors'] ?? [], $errors );
-        update_post_meta( $post_id, 'membership_renewal_processing', wp_json_encode( $pm ) );
+        Helper::update_json_meta( 'post', $post_id, 'membership_renewal_processing', $pm );
       }
     }
 
@@ -562,7 +574,7 @@ class Membership_Bundle_Cron_Controller {
         $all_errors           = array_merge( $prior_errors, $errors );
         $meta['completed_at'] = $completion_stamp;
         $meta['errors']       = $all_errors;
-        update_post_meta( $post_id, 'membership_renewal_processing', wp_json_encode( $meta ) );
+        Helper::update_json_meta( 'post', $post_id, 'membership_renewal_processing', $meta );
       }
 
       // Write completion note to both order and subscription — mirrors individual membership

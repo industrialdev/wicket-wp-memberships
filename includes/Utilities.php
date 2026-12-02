@@ -1082,12 +1082,12 @@ function wicket_sub_org_select_callback( $subscription ) {
 
       if (! empty($membership_array)) {
         $updated_membership_array = array_merge($membership_array, $membership_meta);
-        $updated_user_meta = update_user_meta($membership_meta['user_id'], '_wicket_membership_' . $membership_id, json_encode($updated_membership_array));
+        $updated_user_meta = Helper::update_json_meta( 'user', $membership_meta['user_id'], '_wicket_membership_' . $membership_id, $updated_membership_array );
         if ($membership_meta['user_id'] != $old_user_id && !empty($updated_user_meta)) {
           delete_user_meta($old_user_id, '_wicket_membership_' . $membership_id);
         }
-        update_post_meta($updated_membership_array['membership_parent_order_id'], '_wicket_membership_' . $updated_membership_array['membership_product_id'], json_encode($updated_membership_array));
-        update_post_meta($updated_membership_array['membership_subscription_id'], '_wicket_membership_' . $updated_membership_array['membership_product_id'], json_encode($updated_membership_array));
+        Helper::update_json_meta( 'post', $updated_membership_array['membership_parent_order_id'], '_wicket_membership_' . $updated_membership_array['membership_product_id'], $updated_membership_array );
+        Helper::update_json_meta( 'post', $updated_membership_array['membership_subscription_id'], '_wicket_membership_' . $updated_membership_array['membership_product_id'], $updated_membership_array );
         $subscription->add_order_note("Reassigned subscription to membership ID: " . $membership_id, false);
       }
     }

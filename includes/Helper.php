@@ -412,6 +412,49 @@ class Helper {
 
 
   /**
+   * Save a value as JSON meta, replacing the current value, so its escapes survive the save.
+   *
+   * WordPress runs wp_unslash() on every meta value it saves. A JSON string passed in as is loses
+   * the backslash of each escape: a name with a double quote becomes invalid JSON, and an accent
+   * becomes text such as u00e9. wp_slash() adds the backslashes the save removes, so the stored
+   * value is exactly wp_json_encode( $data ). Use this for every JSON meta write.
+   *
+   * @see atlas://quirks/membership-json-copies-lose-escapes.md
+   *
+   * @param string     $meta_type  Object type the meta belongs to: 'post' or 'user'.
+   * @param int|string $object_id  Post or user ID.
+   * @param string     $meta_key   Meta key.
+   * @param mixed      $data       Value to encode, normally a membership record array.
+   *
+   * @return int|bool  As update_metadata(): the new meta ID when the key did not exist, true when
+   *                   the value changed, false on failure or when the stored value is the same.
+   */
+  public static function update_json_meta( string $meta_type, $object_id, string $meta_key, $data ) {
+    return update_metadata( $meta_type, $object_id, $meta_key, wp_slash( wp_json_encode( $data ) ) );
+  }
+
+  /**
+   * Add a value as JSON meta so its escapes survive the save.
+   *
+   * Same as update_json_meta(), through add_metadata(), for writes that add a row instead of
+   * replacing one.
+   *
+   * @see Helper::update_json_meta()
+   *
+   * @param string     $meta_type  Object type the meta belongs to: 'post' or 'user'.
+   * @param int|string $object_id  Post or user ID.
+   * @param string     $meta_key   Meta key.
+   * @param mixed      $data       Value to encode, normally a membership record array.
+   * @param bool       $unique     Add only when the object has no value for this key yet.
+   *
+   * @return int|false  As add_metadata(): the new meta ID, or false on failure or when $unique is
+   *                    true and the key already has a value.
+   */
+  public static function add_json_meta( string $meta_type, $object_id, string $meta_key, $data, bool $unique = false ) {
+    return add_metadata( $meta_type, $object_id, $meta_key, wp_slash( wp_json_encode( $data ) ), $unique );
+  }
+
+  /**
    * A membership post's public meta as a flat array, with every `*_at` date as a Y-m-d day.
    *
    * Dates are the MDP calendar day: an MDP end of day (23:59:59, stored as UTC) is the next
