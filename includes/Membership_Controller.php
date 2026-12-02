@@ -911,9 +911,9 @@ function get_item_data ( $other_data, $cart_item ) {
                 delete_post_meta( $order_id, $old_post_meta );
               }
               delete_post_meta( $order_id, '_wicket_membership_'.$product_id );
-              $order_meta_id = add_post_meta( $order_id, '_wicket_membership_'.$product_id,  json_encode( $membership ), 1 );
+              $order_meta_id = Helper::add_json_meta( 'post', $order_id, '_wicket_membership_'.$product_id, $membership, true );
               delete_post_meta( $subscription_id, '_wicket_membership_'.$product_id );
-              $subscription_meta_id = add_post_meta( $subscription_id, '_wicket_membership_'.$product_id,  json_encode( $membership ), 1 );
+              $subscription_meta_id = Helper::add_json_meta( 'post', $subscription_id, '_wicket_membership_'.$product_id, $membership, true );
 
               $membership['order_meta_id'] = $order_meta_id;
               $membership['subscription_meta_id'] = $subscription_meta_id;
@@ -1022,12 +1022,12 @@ function get_item_data ( $other_data, $cart_item ) {
     $membership_array = $this->get_membership_array_from_user_meta_by_post_id( $membership_post_id, $user_id );
     if( ! empty( $membership_array ) ) {
       $updated_membership_array = array_merge($membership_array, $meta_array);
-      update_user_meta( $membership_array['user_id'], '_wicket_membership_'.$membership_post_id, json_encode( $updated_membership_array) );
+      Helper::update_json_meta( 'user', $membership_array['user_id'], '_wicket_membership_'.$membership_post_id, $updated_membership_array );
       if ( ! empty( $membership_array['membership_parent_order_id'] ) && ! empty( $membership_array['membership_product_id'] ) ) {
-        update_post_meta( $membership_array['membership_parent_order_id'], '_wicket_membership_'.$membership_array['membership_product_id'], json_encode( $updated_membership_array) );
+        Helper::update_json_meta( 'post', $membership_array['membership_parent_order_id'], '_wicket_membership_'.$membership_array['membership_product_id'], $updated_membership_array );
       }
       if ( ! empty( $membership_array['membership_subscription_id'] ) && ! empty( $membership_array['membership_product_id'] ) ) {
-        update_post_meta( $membership_array['membership_subscription_id'], '_wicket_membership_'.$membership_array['membership_product_id'], json_encode( $updated_membership_array) );
+        Helper::update_json_meta( 'post', $membership_array['membership_subscription_id'], '_wicket_membership_'.$membership_array['membership_product_id'], $updated_membership_array );
       }
       return true;
     }
@@ -1260,8 +1260,8 @@ function get_item_data ( $other_data, $cart_item ) {
       'offset'             => 0,
       'is_early_renewal'   => $is_early_renewal,
     ];
-    update_post_meta( $old_bundle_post_id,   'membership_renewal_processing', wp_json_encode( $processing_meta ) );
-    update_post_meta( $new_bundle->post_id,  'membership_renewal_processing', wp_json_encode( $processing_meta ) );
+    Helper::update_json_meta( 'post', $old_bundle_post_id, 'membership_renewal_processing', $processing_meta );
+    Helper::update_json_meta( 'post', $new_bundle->post_id, 'membership_renewal_processing', $processing_meta );
 
     // Early renewal: schedule deferred old-bundle cancellation at new term start date.
     // Same-day/grace renewal: cancel_old_bundle_after_renewal() (hooked to batch complete) handles it.
@@ -2525,7 +2525,7 @@ function get_item_data ( $other_data, $cart_item ) {
     $customer_meta = get_user_meta( $user_id, '_wicket_membership_'.$membership_post_id );
     if( empty( $customer_meta ) || empty( $customer_meta[0]['membership_post_id']) ) {
       $customer_meta_array = Helper::get_post_meta( $membership_post_id );
-      update_user_meta( $user_id, '_wicket_membership_'.$membership_post_id, json_encode( $customer_meta_array) );
+      Helper::update_json_meta( 'user', $user_id, '_wicket_membership_'.$membership_post_id, $customer_meta_array );
     }
     return $return;
   }
@@ -2671,7 +2671,7 @@ function get_item_data ( $other_data, $cart_item ) {
       $order_meta_array = json_decode( $order_meta[0] ?? '', true) ?? [];
       $order_meta_array['membership_post_id'] = $membership_post;
       $order_meta_array['membership_wicket_uuid'] = $membership_wicket_uuid;
-      update_post_meta( $membership['membership_parent_order_id'], '_wicket_membership_'.$membership['membership_product_id'], json_encode( $order_meta_array) );
+      Helper::update_json_meta( 'post', $membership['membership_parent_order_id'], '_wicket_membership_'.$membership['membership_product_id'], $order_meta_array );
       $customer_meta_array['membership_parent_order_id'] = $membership['membership_parent_order_id'];
     }
 
@@ -2680,7 +2680,7 @@ function get_item_data ( $other_data, $cart_item ) {
       $subscription_meta_array = json_decode( $subscription_meta[0] ?? '', true) ?? [];
       $subscription_meta_array['membership_post_id'] = $membership_post;
       $subscription_meta_array['membership_wicket_uuid'] = $membership_wicket_uuid;
-      update_post_meta( $membership['membership_subscription_id'], '_wicket_membership_'.$membership['membership_product_id'], json_encode( $subscription_meta_array) );
+      Helper::update_json_meta( 'post', $membership['membership_subscription_id'], '_wicket_membership_'.$membership['membership_product_id'], $subscription_meta_array );
       $customer_meta_array['membership_subscription_id'] = $membership['membership_subscription_id'];
       $this->wicket_update_subscription_meta_membership_post_id( $membership_post, $membership, true );
     }
@@ -2696,7 +2696,7 @@ function get_item_data ( $other_data, $cart_item ) {
     $customer_meta_array['membership_post_id'] = $membership_post;
     $customer_meta_array['membership_tier_post_id'] = $membership['membership_tier_post_id'];
     $customer_meta_array['membership_wicket_uuid'] = $membership_wicket_uuid;
-    update_user_meta( $membership['user_id'], '_wicket_membership_'.$membership_post, json_encode( $customer_meta_array) );
+    Helper::update_json_meta( 'user', $membership['user_id'], '_wicket_membership_'.$membership_post, $customer_meta_array );
     return $membership_post;
   }
 

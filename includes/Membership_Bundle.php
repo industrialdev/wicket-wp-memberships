@@ -1405,9 +1405,9 @@ class Membership_Bundle {
     // lines 364–370 of Membership_Controller. The AS job callbacks and renewal triggers
     // look up membership data via this meta key on both the order and subscription.
     if ( $order ) {
-      add_post_meta( $order->get_id(), '_wicket_membership_' . $product_id, wp_json_encode( $membership ), true );
+      Helper::add_json_meta( 'post', $order->get_id(), '_wicket_membership_' . $product_id, $membership, true );
     }
-    add_post_meta( $sub->get_id(), '_wicket_membership_' . $product_id, wp_json_encode( $membership ), true );
+    Helper::add_json_meta( 'post', $sub->get_id(), '_wicket_membership_' . $product_id, $membership, true );
 
     // --- Step 4: Fire wicket_member_create_record ---
     //
