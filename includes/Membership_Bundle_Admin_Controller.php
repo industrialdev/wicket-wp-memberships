@@ -38,6 +38,8 @@ class Membership_Bundle_Admin_Controller {
    * @param array|string    $filter
    * @param string|null     $order_col
    * @param string|null     $order_dir
+   * @param int|null        $owner_user_id  When provided, restricts results to bundles
+   *                                        owned by this WP user ID (member-scoped list).
    * @return array
    */
   public static function get_membership_bundles_list(
@@ -47,7 +49,8 @@ class Membership_Bundle_Admin_Controller {
     string $search = '',
     $filter = [],
     ?string $order_col = null,
-    ?string $order_dir = null
+    ?string $order_dir = null,
+    ?int $owner_user_id = null
   ): array {
     $page = max( 1, (int) $page );
     $posts_per_page = max( 1, (int) $posts_per_page );
@@ -70,6 +73,17 @@ class Membership_Bundle_Admin_Controller {
       $query_args['meta_query'][] = [
         'key'     => 'membership_status',
         'value'   => $status,
+        'compare' => '=',
+      ];
+    }
+
+    // Member-scoped list: restrict to bundles owned by this WP user (owner-only,
+    // not individual seat-holders). Kept separate from $filter since it is never
+    // a caller-supplied value — only ever the current authenticated member's ID.
+    if ( null !== $owner_user_id ) {
+      $query_args['meta_query'][] = [
+        'key'     => 'user_id',
+        'value'   => $owner_user_id,
         'compare' => '=',
       ];
     }
@@ -326,6 +340,7 @@ class Membership_Bundle_Admin_Controller {
       ? $wicket_admin . '/organizations/' . $org_uuid . '/bundles/' . $bundle_mdp_uuid
       : '';
     $config             = $bundle->get_config();
+    $dates              = $bundle->get_dates();
 
     return [
       'id'             => $bundle->get_bundle_group_uuid(),
@@ -342,6 +357,11 @@ class Membership_Bundle_Admin_Controller {
       'org_uuid'       => $org_uuid,
       'mdp_link'       => $mdp_link,
       'bundle_mdp_link' => $bundle_mdp_link,
+      // Raw ISO strings (MDP timezone) — never pre-formatted, so callers can apply
+      // their own display formatting/tooltip convention (see Frontend UI Conventions).
+      'starts_at'         => $dates['starts_at'],
+      'ends_at'           => $dates['ends_at'],
+      'total_memberships' => count( $bundle->get_individual_memberships() ),
       'eligible_tier_ids' => $config ? $config->get_eligible_tier_ids() : [],
       'allow_grace_period_members' => $config ? $config->allows_grace_period_members() : false,
     ];
@@ -787,7 +807,7 @@ class Membership_Bundle_Admin_Controller {
       'owner'               => $owner_data,
       'config'              => $config_data,
       'config_id'           => $config ? $config->get_post_id() : null,
-      'config_title'        => $config ? get_the_title( $config->get_post_id() ) : '',
+      'config_title'        => $config ? self::plain_post_title( $config->get_post_id() ) : '',
       'config_renewal_type' => $config ? $config->get_renewal_type() : '',
       'config_eligible_tier_ids' => $config ? $config->get_eligible_tier_ids() : [],
       'subscription_id'     => $bundle->get_subscription_id(),
@@ -906,6 +926,534 @@ class Membership_Bundle_Admin_Controller {
   // ---------------------------------------------------------------------------
 
   /**
+   * Return the individual tiers eligible for a bundle's add-member flow, each
+   * with its resolvable WooCommerce product/variation options.
+   *
+   * Mirrors the tier + product loading logic of the legacy React
+   * AddMemberToBundleModal (frontend/src/membership_bundles/components/
+   * AddMemberToBundleModal.js), but as a member-scoped server-side endpoint:
+   * the wicket_mship_tier CPT is registered with `public => false`, so a
+   * logged-in member cannot read it via the native /wp/v2/{slug} REST route
+   * (see Membership_Post_Types::register_membership_tier_post_type()), and
+   * the staff-only /membership_products route cannot be reused to resolve
+   * product names/prices for the same reason.
+   *
+   * When $person_uuid is supplied, each tier is additionally annotated for
+   * that specific person's Add Member review UI:
+   *  - eligibility_status: 'in_bundle'    — the person already holds this
+   *                                         tier's seat (membership_status
+   *                                         not cancelled/expired) in a
+   *                                         bundle whose own status is
+   *                                         'active' — this bundle, or any
+   *                                         other one.
+   *                        'eligible'     — the person holds an active
+   *                                         individual membership for this
+   *                                         tier (not already claimed by
+   *                                         the in_bundle check above) —
+   *                                         that membership is what gets
+   *                                         pulled in on confirm.
+   *                        'not_eligible' — the person has a membership
+   *                                         record for this tier, but it
+   *                                         doesn't meet the bundle's
+   *                                         requirements (typically set by
+   *                                         the filter below).
+   *    Any of these can be overridden per site via the
+   *    `wicket_mship_bundle_tier_eligibility_status` filter; add_member()
+   *    still rejects a duplicate seat regardless ('already_in_bundle').
+   *    Tiers the person holds no membership record for at all are omitted
+   *    from the response (not returned as 'not_eligible') unless the filter
+   *    returns 'eligible' or 'in_bundle' for them — so a person with no
+   *    relevant memberships gets an empty list.
+   *  - membership_status/starts_at/ends_at: taken from whichever membership
+   *    record backs the eligibility_status above (the in-bundle one, or the
+   *    person's active membership for the tier); null only when a filter
+   *    surfaced a tier with no backing record.
+   *
+   * @param int    $bundle_post_id
+   * @param string $person_uuid Optional MDP person UUID — omit for the plain
+   *                             tier list with no eligibility annotation.
+   * @return array|\WP_REST_Response Array of { id, name, products: [{ product_id, variation_id, name, price }], eligibility_status?, membership_status?, membership_status_label?, starts_at?, ends_at? }.
+   */
+  public static function get_eligible_tiers_for_bundle( int $bundle_post_id, string $person_uuid = '' ) {
+    $tiers = self::build_bundle_tier_rows( $bundle_post_id );
+    if ( $tiers instanceof \WP_REST_Response ) {
+      return $tiers;
+    }
+
+    // Skipped entirely when no person is selected yet (bundle-level tier
+    // listing before step 2 of the Add Member modal has a selectedPerson) —
+    // every tier keeps its plain { id, name, products } shape and the
+    // frontend simply doesn't render eligibility badges/dates.
+    if ( '' !== $person_uuid ) {
+      $tiers = self::annotate_tier_rows_for_person( $tiers, $bundle_post_id, $person_uuid );
+    }
+
+    return $tiers;
+  }
+
+  /**
+   * Per-person eligibility summary for the Add Member search results step.
+   *
+   * Runs the exact same per-tier rules as get_eligible_tiers_for_bundle()
+   * (including the `wicket_mship_bundle_tier_eligibility_status` filter and
+   * the "hide record-less tiers" rule), but builds the bundle's tier rows
+   * only once for the whole result set, so the search endpoint can tell the
+   * modal up front which people have nothing addable — instead of the member
+   * only finding out after selecting them.
+   *
+   * @param int      $bundle_post_id
+   * @param string[] $person_uuids MDP person UUIDs from the search results.
+   * @return array<string, array{eligible:int, in_bundle:int, not_eligible:int}>|\WP_REST_Response
+   *         Keyed by person UUID. Counts are of tiers in each eligibility_status.
+   */
+  public static function get_person_eligibility_summaries( int $bundle_post_id, array $person_uuids ) {
+    $tiers = self::build_bundle_tier_rows( $bundle_post_id );
+    if ( $tiers instanceof \WP_REST_Response ) {
+      return $tiers;
+    }
+
+    $person_uuids = array_values( array_unique( array_filter( array_map( 'strval', $person_uuids ) ) ) );
+
+    // One membership query for the whole result set instead of two meta
+    // queries per person per tier — the per-tier queries took search past
+    // the gateway timeout on sites with many tiers/memberships.
+    $membership_index = self::load_membership_index_for_people( $person_uuids );
+
+    $summaries = [];
+    foreach ( $person_uuids as $person_uuid ) {
+      $counts            = [ 'eligible' => 0, 'in_bundle' => 0, 'not_eligible' => 0 ];
+      $person_membership = $membership_index[ strtolower( $person_uuid ) ] ?? [];
+      foreach ( self::annotate_tier_rows_for_person( $tiers, $bundle_post_id, $person_uuid, $person_membership ) as $tier_row ) {
+        $status = $tier_row['eligibility_status'] ?? '';
+        if ( isset( $counts[ $status ] ) ) {
+          $counts[ $status ]++;
+        }
+      }
+      $summaries[ $person_uuid ] = $counts;
+    }
+
+    return $summaries;
+  }
+
+  /**
+   * The bundle's eligible individual tiers as plain { id, name, products }
+   * rows, with WC product/variation names and prices resolved — the
+   * person-independent half of get_eligible_tiers_for_bundle().
+   *
+   * @return array|\WP_REST_Response 404 response when the bundle doesn't exist.
+   */
+  private static function build_bundle_tier_rows( int $bundle_post_id ) {
+    $bundle = new Membership_Bundle( $bundle_post_id );
+    if ( $bundle->post_id <= 0 ) {
+      return new \WP_REST_Response( [ 'error' => 'Membership bundle not found.' ], 404 );
+    }
+
+    $config            = $bundle->get_config();
+    $eligible_tier_ids = $config instanceof Membership_Bundle_Config ? $config->get_eligible_tier_ids() : [];
+
+    $query_args = [
+      'post_type'      => Helper::get_membership_tier_cpt_slug(),
+      'post_status'    => 'publish',
+      'posts_per_page' => -1,
+      'orderby'        => 'title',
+      'order'          => 'ASC',
+    ];
+
+    // Empty eligible_tier_ids means all active individual tiers are eligible
+    // (the config field's own fallback rule — see
+    // Membership_Bundle_Config::get_eligible_tier_ids()) — only constrain the
+    // query when the config actually restricts the list.
+    if ( ! empty( $eligible_tier_ids ) ) {
+      $query_args['post__in'] = $eligible_tier_ids;
+    }
+
+    $tier_posts = get_posts( $query_args );
+
+    // Collect every product/variation ID across all tiers up front so WC
+    // names/prices are resolved in one pass rather than once per tier.
+    $tiers                = [];
+    $product_lookup_ids   = [];
+
+    foreach ( $tier_posts as $tier_post ) {
+      $tier = new Membership_Tier( $tier_post->ID );
+      if ( ! $tier->is_individual_tier() ) {
+        continue;
+      }
+
+      $products_data = $tier->get_products_data();
+      $products_data = is_array( $products_data ) ? $products_data : [];
+
+      $tiers[] = [
+        'id'       => $tier_post->ID,
+        'name'     => self::plain_post_title( $tier_post ),
+        'products' => $products_data,
+      ];
+
+      foreach ( $products_data as $product_entry ) {
+        $lookup_id = ! empty( $product_entry['variation_id'] )
+          ? (int) $product_entry['variation_id']
+          : (int) ( $product_entry['product_id'] ?? 0 );
+        if ( $lookup_id > 0 ) {
+          $product_lookup_ids[ $lookup_id ] = true;
+        }
+      }
+    }
+
+    // Resolve WC product/variation display names and prices in one pass —
+    // prefer variation_id over product_id when both are present, same
+    // lookup-precedence rule the legacy React modal used.
+    $product_names  = [];
+    $product_prices = [];
+    foreach ( array_keys( $product_lookup_ids ) as $lookup_id ) {
+      $wc_product = wc_get_product( $lookup_id );
+      if ( ! $wc_product ) {
+        continue;
+      }
+      $product_names[ $lookup_id ]  = $wc_product->get_name();
+      $product_prices[ $lookup_id ] = $wc_product->get_price();
+    }
+
+    // Reshape each tier's raw product_data into the flat option list the
+    // add-member modal renders, with names/prices merged in.
+    foreach ( $tiers as &$tier_row ) {
+      $tier_row['products'] = array_values( array_map(
+        function ( $product_entry ) use ( $product_names, $product_prices ) {
+          $variation_id = ! empty( $product_entry['variation_id'] ) ? (int) $product_entry['variation_id'] : null;
+          $product_id   = (int) ( $product_entry['product_id'] ?? 0 );
+          $lookup_id    = $variation_id ?: $product_id;
+
+          return [
+            'product_id'   => $product_id,
+            'variation_id' => $variation_id,
+            'name'         => $product_names[ $lookup_id ] ?? '',
+            'price'        => $product_prices[ $lookup_id ] ?? '',
+          ];
+        },
+        $tier_row['products']
+      ) );
+    }
+    unset( $tier_row );
+
+    return $tiers;
+  }
+
+  /**
+   * Annotate plain tier rows (from build_bundle_tier_rows()) with
+   * eligibility_status / membership_status / dates for one person, and drop
+   * tiers the person holds no membership record for — the person-specific
+   * half of get_eligible_tiers_for_bundle(). See that method's docblock for
+   * the full status rules.
+   *
+   * @param array|null $person_memberships This person's slice of
+   *        load_membership_index_for_people() (tier UUID => { in_bundle, active }).
+   *        Omit to load it here — callers annotating many people should
+   *        preload the index once for all of them instead.
+   */
+  private static function annotate_tier_rows_for_person( array $tiers, int $bundle_post_id, string $person_uuid, ?array $person_memberships = null ): array {
+    if ( null === $person_memberships ) {
+      $person_memberships = self::load_membership_index_for_people( [ $person_uuid ] )[ strtolower( $person_uuid ) ] ?? [];
+    }
+
+    // Tier UUIDs resolved once per tier ID per request — the same tier rows
+    // are annotated once per search result.
+    static $tier_uuid_cache = [];
+
+    // Resolved once so the eligibility filter below can receive a WP user
+    // ID without every callback repeating the lookup. 0 when the person
+    // has no local WP user yet (e.g. never logged in) — callbacks must
+    // handle that rather than assume a user exists.
+    $local_user = get_user_by( 'login', $person_uuid );
+    $user_id    = $local_user ? (int) $local_user->ID : 0;
+
+    $hidden_tier_ids = [];
+
+    foreach ( $tiers as &$tier_row ) {
+      if ( ! array_key_exists( $tier_row['id'], $tier_uuid_cache ) ) {
+        $tier_uuid_cache[ $tier_row['id'] ] = strtolower( (string) ( new Membership_Tier( $tier_row['id'] ) )->get_mdp_tier_uuid() );
+      }
+      $tier_uuid = $tier_uuid_cache[ $tier_row['id'] ];
+
+      // 'In Bundle' checks across ALL bundles, not just this one — a
+      // person already holding this tier's seat in any *active* bundle
+      // (this one or a different one) is not re-addable, so the check
+      // isn't scoped to $bundle. Same rules as
+      // find_active_bundled_membership_for_person_and_tier() /
+      // find_active_membership_for_person_and_tier(), resolved from the
+      // preloaded index — see load_membership_index_for_people().
+      $tier_memberships = '' !== $tier_uuid ? ( $person_memberships[ $tier_uuid ] ?? null ) : null;
+      $in_bundle_post   = $tier_memberships['in_bundle'] ?? null;
+      $active_post      = $in_bundle_post ?: ( $tier_memberships['active'] ?? null );
+
+      if ( $in_bundle_post ) {
+        $tier_row['eligibility_status'] = 'in_bundle';
+      } elseif ( $active_post ) {
+        $tier_row['eligibility_status'] = 'eligible';
+      } else {
+        $tier_row['eligibility_status'] = 'not_eligible';
+      }
+
+      $raw_status = $active_post ? get_post_meta( $active_post->ID, 'membership_status', true ) : null;
+
+      $tier_row['membership_status']       = $raw_status;
+      // Human-readable label for the UI's status badge — reuses the same
+      // status→label map as the admin status dropdown (Helper::get_all_status_names())
+      // instead of the frontend guessing at underscore/hyphen casing.
+      $tier_row['membership_status_label'] = $raw_status && isset( Helper::get_all_status_names()[ $raw_status ] )
+        ? Helper::get_all_status_names()[ $raw_status ]['name']
+        : null;
+      $tier_row['starts_at']               = $active_post ? get_post_meta( $active_post->ID, 'membership_starts_at', true ) : null;
+      $tier_row['ends_at']                 = $active_post ? get_post_meta( $active_post->ID, 'membership_ends_at', true ) : null;
+
+      // Instance-specific eligibility rules (e.g. requiring an MDP person
+      // status such as good standing) belong in the site's theme/plugin,
+      // not here. Applied after the row is fully built so callbacks see
+      // the membership status/dates. Safe to apply to every status,
+      // including 'in_bundle': add_member() independently rejects a
+      // duplicate seat ('already_in_bundle'), so a filter can only change
+      // what the modal shows, not create a second seat. Unknown return
+      // values are discarded (fall back to the default).
+      $filtered_status = apply_filters(
+        'wicket_mship_bundle_tier_eligibility_status',
+        $tier_row['eligibility_status'],
+        $tier_row,
+        $person_uuid,
+        $user_id,
+        $bundle_post_id,
+        $active_post
+      );
+
+      if ( in_array( $filtered_status, [ 'eligible', 'in_bundle', 'not_eligible' ], true ) ) {
+        $tier_row['eligibility_status'] = $filtered_status;
+      }
+
+      // A tier the person has no membership record for at all isn't
+      // applicable to them, so it's hidden rather than shown as
+      // 'not_eligible' — otherwise every tier in the plugin would be listed
+      // as Not Eligible for a person who holds just one. 'not_eligible' is
+      // kept only when a backing record exists (e.g. a site filter rejected
+      // an active membership). Checked after the filter so a filter can
+      // still surface a record-less tier by returning 'eligible'.
+      if ( 'not_eligible' === $tier_row['eligibility_status'] && ! $active_post ) {
+        $hidden_tier_ids[ $tier_row['id'] ] = true;
+      }
+    }
+    unset( $tier_row );
+
+    if ( ! empty( $hidden_tier_ids ) ) {
+      $tiers = array_values( array_filter(
+        $tiers,
+        fn( $tier_row ) => ! isset( $hidden_tier_ids[ $tier_row['id'] ] )
+      ) );
+    }
+
+    return $tiers;
+  }
+
+  /**
+   * Load every membership record for a set of people in a single query and
+   * index it for annotate_tier_rows_for_person().
+   *
+   * Applies the same rules as find_active_bundled_membership_for_person_and_tier()
+   * ('in_bundle': membership not cancelled/expired, linked to a bundle whose
+   * own status is active) and find_active_membership_for_person_and_tier()
+   * ('active': membership_status active, most recent first), but in PHP over
+   * one result set instead of two multi-join postmeta queries per person per
+   * tier. get_posts() primes the meta cache for every returned post in one
+   * extra query, so the get_post_meta() reads below don't hit the database.
+   *
+   * Keys are lower-cased (MySQL's meta_value comparison is case-insensitive,
+   * PHP array keys aren't).
+   *
+   * @param string[] $person_uuids
+   * @return array<string, array<string, array{in_bundle: \WP_Post|null, active: \WP_Post|null}>>
+   *         person UUID => tier UUID => matching posts.
+   */
+  private static function load_membership_index_for_people( array $person_uuids ): array {
+    $person_uuids = array_values( array_unique( array_filter( array_map( 'strval', $person_uuids ) ) ) );
+    if ( empty( $person_uuids ) ) {
+      return [];
+    }
+
+    $posts = get_posts( [
+      'post_type'     => Helper::get_membership_cpt_slug(),
+      'post_status'   => 'any',
+      'numberposts'   => -1,
+      'orderby'       => 'date',
+      'order'         => 'DESC',
+      'no_found_rows' => true,
+      'meta_query'    => [
+        [ 'key' => 'membership_user_uuid', 'value' => $person_uuids, 'compare' => 'IN' ],
+      ],
+    ] );
+
+    $index                 = [];
+    $bundle_status_cache   = [];
+    $membership_controller = new Membership_Controller();
+
+    foreach ( $posts as $post ) {
+      $person_key = strtolower( (string) get_post_meta( $post->ID, 'membership_user_uuid', true ) );
+      $tier_key   = strtolower( (string) get_post_meta( $post->ID, 'membership_tier_uuid', true ) );
+      if ( '' === $person_key || '' === $tier_key ) {
+        continue;
+      }
+
+      if ( ! isset( $index[ $person_key ][ $tier_key ] ) ) {
+        $index[ $person_key ][ $tier_key ] = [ 'in_bundle' => null, 'active' => null ];
+      }
+
+      $status = (string) get_post_meta( $post->ID, 'membership_status', true );
+
+      if ( null === $index[ $person_key ][ $tier_key ]['active'] && Wicket_Memberships::STATUS_ACTIVE === $status ) {
+        $index[ $person_key ][ $tier_key ]['active'] = $post;
+      }
+
+      if ( null === $index[ $person_key ][ $tier_key ]['in_bundle'] && ! in_array( $status, [ 'cancelled', 'expired' ], true ) ) {
+        $bundle_id = (int) get_post_meta( $post->ID, 'membership_bundle_id', true );
+        if ( $bundle_id > 0 ) {
+          if ( ! array_key_exists( $bundle_id, $bundle_status_cache ) ) {
+            $containing_bundle                 = $membership_controller->get_membership_bundle( $post->ID );
+            $bundle_status_cache[ $bundle_id ] = $containing_bundle ? $containing_bundle->get_membership_status() : false;
+          }
+          if ( Wicket_Memberships::STATUS_ACTIVE === $bundle_status_cache[ $bundle_id ] ) {
+            $index[ $person_key ][ $tier_key ]['in_bundle'] = $post;
+          }
+        }
+      }
+    }
+
+    return $index;
+  }
+
+  /**
+   * Find the person's individual membership for a tier that is currently
+   * linked to a bundle whose own status is 'active' — the 'In Bundle' check.
+   *
+   * Deliberately not scoped to any one bundle: a person already holding this
+   * tier's seat in *any* active bundle (this one being added to, or a
+   * different one entirely) can't be re-added, so every bundle-linked
+   * membership for this person+tier is considered, and each candidate's
+   * containing bundle status is checked individually (a membership can only
+   * ever point at one bundle, but nothing stops a person having previously
+   * cancelled seats in several).
+   *
+   * @return \WP_Post|null
+   */
+  private static function find_active_bundled_membership_for_person_and_tier( string $person_uuid, string $tier_uuid ) {
+    $posts = get_posts( [
+      'post_type'   => Helper::get_membership_cpt_slug(),
+      'post_status' => 'any',
+      'numberposts' => -1,
+      'meta_query'  => [
+        // The MDP person UUID is persisted under 'membership_user_uuid' on
+        // wicket_membership posts (see Membership_Controller::create_membership_record()
+        // and Utilities::*) — NOT 'person_uuid', which is only an in-flight
+        // array key used en route to the MDP API call and never itself
+        // written as post meta. Querying 'person_uuid' here would silently
+        // match nothing for every person.
+        [ 'key' => 'membership_user_uuid', 'value' => $person_uuid ],
+        [ 'key' => 'membership_tier_uuid', 'value' => $tier_uuid ],
+        [ 'key' => 'membership_bundle_id', 'compare' => 'EXISTS' ],
+        // A membership whose own status is cancelled/expired isn't a seat
+        // the person actually still holds, regardless of what its bundle's
+        // status is — excluded before the (more expensive) per-bundle
+        // status check below.
+        [ 'key' => 'membership_status', 'value' => [ 'cancelled', 'expired' ], 'compare' => 'NOT IN' ],
+      ],
+    ] );
+
+    // Reuses Membership_Controller::get_membership_bundle() (reads the
+    // membership_bundle_id meta and resolves the Membership_Bundle object,
+    // or false when the membership isn't bundle-linked) instead of
+    // duplicating that lookup here.
+    $membership_controller = new Membership_Controller();
+
+    foreach ( $posts as $post ) {
+      $containing_bundle = $membership_controller->get_membership_bundle( $post->ID );
+      if ( $containing_bundle && $containing_bundle->get_membership_status() === Wicket_Memberships::STATUS_ACTIVE ) {
+        return $post;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Find the person's active individual membership for a given tier,
+   * anywhere — not scoped to any particular bundle. This is the membership
+   * record that would be pulled into the current bundle on confirm.
+   *
+   * @return \WP_Post|null
+   */
+  private static function find_active_membership_for_person_and_tier( string $person_uuid, string $tier_uuid ) {
+    $posts = get_posts( [
+      'post_type'   => Helper::get_membership_cpt_slug(),
+      'post_status' => 'any',
+      'numberposts' => 1,
+      'meta_query'  => [
+        // See find_active_bundled_membership_for_person_and_tier() above —
+        // 'membership_user_uuid' is the actual persisted meta key, not 'person_uuid'.
+        [ 'key' => 'membership_user_uuid', 'value' => $person_uuid ],
+        [ 'key' => 'membership_tier_uuid', 'value' => $tier_uuid ],
+        [ 'key' => 'membership_status', 'value' => Wicket_Memberships::STATUS_ACTIVE ],
+      ],
+    ] );
+
+    return $posts[0] ?? null;
+  }
+
+  /**
+   * Find the person's active standalone membership for a tier — the record the
+   * member-scoped add flow replaces with the new bundle seat.
+   *
+   * Narrower than find_active_membership_for_person_and_tier(): bundle-linked
+   * memberships are excluded. A seat in another (pending/delayed) bundle is
+   * owned by that bundle's subscription line item, so cancelling it from here
+   * would orphan that line item and pull a seat out of a bundle the caller has
+   * no rights over. Only a standalone membership is safe to end-date.
+   *
+   * The lookup is keyed on person + tier rather than a client-supplied post ID
+   * so the member-scoped route cannot be used to cancel arbitrary memberships.
+   *
+   * @param string $person_uuid  MDP person UUID.
+   * @param int    $tier_post_id Post ID of the individual Membership_Tier.
+   * @return int Membership post ID, or 0 when the person has no active standalone membership for the tier.
+   */
+  public static function find_replaceable_membership_for_person_and_tier( string $person_uuid, int $tier_post_id ): int {
+    if ( '' === $person_uuid || $tier_post_id <= 0 ) {
+      return 0;
+    }
+
+    $tier_uuid = ( new Membership_Tier( $tier_post_id ) )->get_mdp_tier_uuid();
+    if ( empty( $tier_uuid ) ) {
+      return 0;
+    }
+
+    $posts = get_posts( [
+      'post_type'   => Helper::get_membership_cpt_slug(),
+      'post_status' => 'any',
+      'numberposts' => 1,
+      'fields'      => 'ids',
+      'meta_query'  => [
+        'relation' => 'AND',
+        // See find_active_bundled_membership_for_person_and_tier() —
+        // 'membership_user_uuid' is the persisted meta key, not 'person_uuid'.
+        [ 'key' => 'membership_user_uuid', 'value' => $person_uuid ],
+        [ 'key' => 'membership_tier_uuid', 'value' => $tier_uuid ],
+        [ 'key' => 'membership_status', 'value' => Wicket_Memberships::STATUS_ACTIVE ],
+        // membership_bundle_id is never deleted once written, so standalone
+        // means the key is absent (or empty on legacy/imported records).
+        [
+          'relation' => 'OR',
+          [ 'key' => 'membership_bundle_id', 'compare' => 'NOT EXISTS' ],
+          [ 'key' => 'membership_bundle_id', 'value' => [ '', '0' ], 'compare' => 'IN' ],
+        ],
+      ],
+    ] );
+
+    return (int) ( $posts[0] ?? 0 );
+  }
+
+  /**
    * Add an individual membership to a bundle.
    *
    * Dispatches to Membership_Bundle::add_member() based on the 'mode' key in $params:
@@ -915,7 +1463,9 @@ class Membership_Bundle_Admin_Controller {
    * @param array $params {
    *   @type int    $bundle_post_id               Post ID of the Membership_Bundle.
    *   @type string $mode                        'new' or 'existing'.
-   *   @type int    $tier_post_id                Post ID of the individual Membership_Tier.
+   *   @type int    $tier_post_id                Post ID of the individual Membership_Tier. In 'existing' mode
+   *                                             the existing membership's stored tier wins; a
+   *                                             differing value is rejected with code 'tier_mismatch'.
    *   @type string $person_uuid                 MDP person UUID. Required when mode = 'new'.
    *   @type int    $existing_membership_post_id Existing membership post ID to cancel. Required when mode = 'existing'.
    *   @type int    $product_id                  Optional WC product ID. Auto-resolved from tier when omitted.
@@ -928,11 +1478,38 @@ class Membership_Bundle_Admin_Controller {
     $tier_post_id                = (int) ( $params['tier_post_id'] ?? 0 );
     $product_id                  = ! empty( $params['product_id'] ) ? (int) $params['product_id'] : null;
     $variation_id                = ! empty( $params['variation_id'] ) ? (int) $params['variation_id'] : null;
-    $existing_membership_post_id = ! empty( $params['existing_membership_post_id'] ) ? (int) $params['existing_membership_post_id'] : null;
+    // Only honour existing_membership_post_id in 'existing' mode:
+    // Membership_Bundle::add_member() cancels that membership whenever the ID
+    // is non-null, so a stray value on a 'new' request must not reach it.
+    $existing_membership_post_id = ( $mode === 'existing' && ! empty( $params['existing_membership_post_id'] ) )
+      ? (int) $params['existing_membership_post_id']
+      : null;
 
     $bundle = new Membership_Bundle( $bundle_post_id );
     if ( $bundle->post_id <= 0 ) {
       return [ 'error' => 'Membership bundle not found.', 'code' => 'bundle_not_found' ];
+    }
+
+    // In existing mode the membership being pulled in already has a tier, and
+    // Membership_Bundle::add_member() re-provisions it at whatever
+    // tier_post_id it is handed. Trusting the caller's value would let a
+    // crafted request both slip past the eligibility gate below (send an
+    // eligible tier for an ineligible membership) and silently change the
+    // member's tier. The stored tier is authoritative: fill it in when the
+    // caller omits it, reject a mismatch outright. Legacy records with no
+    // stored tier fall back to the caller's value, as before.
+    if ( $mode === 'existing' && $existing_membership_post_id ) {
+      $stored_tier_post_id = (int) get_post_meta( $existing_membership_post_id, 'membership_tier_post_id', true );
+
+      if ( $stored_tier_post_id > 0 ) {
+        if ( $tier_post_id > 0 && $tier_post_id !== $stored_tier_post_id ) {
+          return [
+            'error' => 'tier_post_id does not match the tier of the existing membership.',
+            'code'  => 'tier_mismatch',
+          ];
+        }
+        $tier_post_id = $stored_tier_post_id;
+      }
     }
 
     // Gate both 'new' and 'existing' modes against the bundle config's eligible
@@ -945,6 +1522,26 @@ class Membership_Bundle_Admin_Controller {
         'error'               => self::build_tier_not_eligible_message( $eligible_tier_names ),
         'code'                => 'tier_not_eligible',
         'eligible_tier_names' => $eligible_tier_names,
+      ];
+    }
+
+    // The add-member modal's 'in_bundle' lock is UI-only and its status can be
+    // overridden via the wicket_mship_bundle_tier_eligibility_status filter,
+    // so the server is the only real guard against a duplicate seat. Uses the
+    // same cross-bundle check as get_eligible_tiers_for_bundle() so the UI
+    // badge and this rejection can never disagree. In existing mode the
+    // person is read from the membership being pulled in, not trusted from
+    // the request.
+    $seat_person_uuid = $mode === 'existing' && $existing_membership_post_id
+      ? (string) get_post_meta( $existing_membership_post_id, 'membership_user_uuid', true )
+      : sanitize_text_field( $params['person_uuid'] ?? '' );
+    $seat_tier_uuid   = $tier_post_id > 0 ? ( new Membership_Tier( $tier_post_id ) )->get_mdp_tier_uuid() : '';
+
+    if ( '' !== $seat_person_uuid && ! empty( $seat_tier_uuid )
+      && self::find_active_bundled_membership_for_person_and_tier( $seat_person_uuid, $seat_tier_uuid ) ) {
+      return [
+        'error' => 'This person already holds a seat for this tier in an active membership bundle.',
+        'code'  => 'already_in_bundle',
       ];
     }
 
@@ -1076,10 +1673,25 @@ class Membership_Bundle_Admin_Controller {
 
     return array_values( array_filter( array_map(
       function ( $tier_post_id ) {
-        return get_the_title( $tier_post_id );
+        return self::plain_post_title( $tier_post_id );
       },
       $config->get_eligible_tier_ids()
     ) ) );
+  }
+
+  /**
+   * Post title as plain text for JSON/REST consumers.
+   *
+   * get_the_title() runs wptexturize, which emits HTML entities (e.g. an
+   * apostrophe becomes &#8217;). Clients render these strings as text
+   * (Alpine x-text, React children), so the entities would show literally.
+   * Decoding keeps the typographic characters while dropping the markup.
+   *
+   * @param int|\WP_Post $post Post ID or object.
+   * @return string
+   */
+  private static function plain_post_title( $post ): string {
+    return html_entity_decode( get_the_title( $post ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
   }
 
   /**
