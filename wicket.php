@@ -63,6 +63,7 @@ use Wicket_Memberships\Membership_Tier_CPT_Hooks;
 use Wicket_Memberships\Membership_WP_REST_Controller;
 use Wicket_Memberships\Membership_Bundle_Config_WP_REST_Controller;
 use Wicket_Memberships\Membership_Bundle_WP_REST_Controller;
+use Wicket_Memberships\Membership_Bundle_Block_Controller;
 use Wicket_Memberships\Membership_Subscription_Controller;
 use Wicket_Memberships\Membership_Bundle_Cron_Controller;
 use Wicket_Memberships\Bundle_Member_Resync;
@@ -218,6 +219,7 @@ if ( ! class_exists( 'Wicket_Memberships' ) ) {
       new Membership_WP_REST_Controller;
       new Membership_Bundle_Config_WP_REST_Controller;
       new Membership_Bundle_WP_REST_Controller;
+      new Membership_Bundle_Block_Controller;
       new Membership_Subscription_Controller;
       new Helper;
       new Autorenew_Sync;
