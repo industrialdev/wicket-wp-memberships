@@ -39,7 +39,8 @@ class Membership_Bundle {
    */
   private static array $access_cache = [];
 
-  // Statuses an existing standalone membership may have to be converted into a bundle seat.
+  // Statuses an existing standalone membership may always have to be converted into a bundle seat.
+  // Grace period is added per bundle by get_convertible_membership_statuses() when its config opts in.
   private const EXISTING_MEMBER_STATUSES = [
     Wicket_Memberships::STATUS_PENDING,
     Wicket_Memberships::STATUS_ACTIVE,
@@ -492,8 +493,10 @@ class Membership_Bundle {
   }
 
   /**
-   * Find a WP user's standalone (not already in any bundle) active individual
-   * memberships whose tier is eligible for this bundle's config — the
+   * Find a WP user's standalone (not already in any bundle) individual
+   * memberships that are eligible for this bundle: an eligible tier and a status
+   * that may join (pending, active or delayed, plus grace period when this
+   * bundle's config allows it), and that the site's eligibility filter accepts — the
    * discovery step behind the bundle-side "Add Member" existing-membership
    * option (mirrors add_member()'s mode = 'existing' path, but read-only and
    * queried from the person's side rather than by a known membership post ID).
@@ -782,11 +785,13 @@ class Membership_Bundle {
   /**
    * Resolve the MDP person UUID behind a membership record.
    *
-   * Prefers the membership's own stored UUID and falls back to the WP user's
-   * login, which is the person UUID for users created from the MDP.
+   * Order: the membership's own stored UUID, then the WP user's login when it is a valid UUID
+   * (users created from the MDP), then the MDP person matched by the user's email address.
+   * The email step covers legacy accounts whose login is not the person UUID, the same case
+   * get_eligible_memberships_for_person() handles, and it never creates a person.
    *
    * @param int $membership_post_id Membership post ID.
-   * @param int $fallback_user_id   WP user ID to resolve from when the membership has no stored UUID.
+   * @param int $fallback_user_id   WP user ID to resolve from when the membership has no stored UUID or user.
    * @return string Person UUID, or an empty string when it cannot be resolved.
    */
   public static function resolve_membership_person_uuid( int $membership_post_id, int $fallback_user_id = 0 ): string {
@@ -797,8 +802,30 @@ class Membership_Bundle {
 
     $user_id = (int) get_post_meta( $membership_post_id, 'user_id', true );
     $user    = get_userdata( $user_id > 0 ? $user_id : $fallback_user_id );
+    if ( ! $user ) {
+      return '';
+    }
 
-    return $user ? (string) $user->user_login : '';
+    $login = (string) $user->user_login;
+    if ( \function_exists( 'isValidUuid' ) ? \isValidUuid( $login ) : wp_is_uuid( $login ) ) {
+      return $login;
+    }
+
+    // Legacy account: resolve the person by email, once per user per request (an MDP lookup).
+    static $by_email = [];
+    $cache_key       = $user->ID . '|' . $user->user_email;
+    if ( ! array_key_exists( $cache_key, $by_email ) ) {
+      $by_email[ $cache_key ] = '';
+
+      if ( '' !== (string) $user->user_email && \function_exists( 'wicket_resolve_person_by_email' ) ) {
+        $person = wicket_resolve_person_by_email( (string) $user->user_email, [ 'create' => false ] );
+        if ( 'found' === ( $person['status'] ?? '' ) ) {
+          $by_email[ $cache_key ] = (string) ( $person['uuid'] ?? '' );
+        }
+      }
+    }
+
+    return $by_email[ $cache_key ];
   }
 
   /**
@@ -889,7 +916,8 @@ class Membership_Bundle {
 
   /**
    * Assert a membership can be converted into a seat via add_member()'s existing path:
-   * a standalone individual membership with a user, in a pending/active/delayed status.
+   * a standalone individual membership with a user, in a status that may join (pending, active or
+   * delayed, plus grace period when this bundle's config allows it).
    * Mirrors the filter in get_eligible_memberships_for_user().
    *
    * @param int $membership_post_id Existing wicket_membership post ID.
