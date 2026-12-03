@@ -1017,7 +1017,7 @@ class Membership_Bundle_Admin_Controller {
     // One membership query for the whole result set instead of two meta
     // queries per person per tier — the per-tier queries took search past
     // the gateway timeout on sites with many tiers/memberships.
-    $membership_index = self::load_membership_index_for_people( $person_uuids );
+    $membership_index = self::load_membership_index_for_people( $person_uuids, new Membership_Bundle( $bundle_post_id ) );
 
     $summaries = [];
     foreach ( $person_uuids as $person_uuid ) {
@@ -1151,7 +1151,7 @@ class Membership_Bundle_Admin_Controller {
    */
   private static function annotate_tier_rows_for_person( array $tiers, int $bundle_post_id, string $person_uuid, ?array $person_memberships = null ): array {
     if ( null === $person_memberships ) {
-      $person_memberships = self::load_membership_index_for_people( [ $person_uuid ] )[ strtolower( $person_uuid ) ] ?? [];
+      $person_memberships = self::load_membership_index_for_people( [ $person_uuid ], new Membership_Bundle( $bundle_post_id ) )[ strtolower( $person_uuid ) ] ?? [];
     }
 
     // Tier UUIDs resolved once per tier ID per request — the same tier rows
@@ -1265,10 +1265,12 @@ class Membership_Bundle_Admin_Controller {
    * PHP array keys aren't).
    *
    * @param string[] $person_uuids
+   * @param Membership_Bundle $bundle Bundle being joined. Its filter_self_serve_eligible_memberships()
+   *                                  decides which memberships qualify.
    * @return array<string, array<string, array{in_bundle: \WP_Post|null, active: \WP_Post|null}>>
    *         person UUID => tier UUID => matching posts.
    */
-  private static function load_membership_index_for_people( array $person_uuids ): array {
+  private static function load_membership_index_for_people( array $person_uuids, Membership_Bundle $bundle ): array {
     $person_uuids = array_values( array_unique( array_filter( array_map( 'strval', $person_uuids ) ) ) );
     if ( empty( $person_uuids ) ) {
       return [];
@@ -1285,6 +1287,9 @@ class Membership_Bundle_Admin_Controller {
         [ 'key' => 'membership_user_uuid', 'value' => $person_uuids, 'compare' => 'IN' ],
       ],
     ] );
+
+    // One batch call for every person's memberships; the portal's rules run once over the whole set.
+    $eligible_lookup = array_flip( $bundle->filter_self_serve_eligible_memberships( wp_list_pluck( $posts, 'ID' ) ) );
 
     $index                 = [];
     $bundle_status_cache   = [];
@@ -1303,8 +1308,14 @@ class Membership_Bundle_Admin_Controller {
 
       $status = (string) get_post_meta( $post->ID, 'membership_status', true );
 
-      if ( null === $index[ $person_key ][ $tier_key ]['active'] && Wicket_Memberships::STATUS_ACTIVE === $status ) {
-        $index[ $person_key ][ $tier_key ]['active'] = $post;
+      // A membership qualifies when the bundle's portal rules allow it.
+      if ( isset( $eligible_lookup[ $post->ID ] ) ) {
+        $held = $index[ $person_key ][ $tier_key ]['active'];
+        // The first qualifying membership is kept, except an active one replaces a held non-active one.
+        if ( null === $held
+          || ( Wicket_Memberships::STATUS_ACTIVE === $status && Wicket_Memberships::STATUS_ACTIVE !== get_post_meta( $held->ID, 'membership_status', true ) ) ) {
+          $index[ $person_key ][ $tier_key ]['active'] = $post;
+        }
       }
 
       if ( null === $index[ $person_key ][ $tier_key ]['in_bundle'] && ! in_array( $status, [ 'cancelled', 'expired' ], true ) ) {
@@ -1416,9 +1427,12 @@ class Membership_Bundle_Admin_Controller {
    *
    * @param string $person_uuid  MDP person UUID.
    * @param int    $tier_post_id Post ID of the individual Membership_Tier.
-   * @return int Membership post ID, or 0 when the person has no active standalone membership for the tier.
+   * @param int    $bundle_post_id Bundle being joined. Qualifying memberships follow that bundle's portal
+   *                               eligibility rules (so grace period counts when its config allows it); active
+   *                               is preferred. Omit to consider active memberships only.
+   * @return int Membership post ID, or 0 when the person has no replaceable standalone membership for the tier.
    */
-  public static function find_replaceable_membership_for_person_and_tier( string $person_uuid, int $tier_post_id ): int {
+  public static function find_replaceable_membership_for_person_and_tier( string $person_uuid, int $tier_post_id, int $bundle_post_id = 0 ): int {
     if ( '' === $person_uuid || $tier_post_id <= 0 ) {
       return 0;
     }
@@ -1428,10 +1442,10 @@ class Membership_Bundle_Admin_Controller {
       return 0;
     }
 
-    $posts = get_posts( [
+    $candidate_ids = get_posts( [
       'post_type'   => Helper::get_membership_cpt_slug(),
       'post_status' => 'any',
-      'numberposts' => 1,
+      'numberposts' => -1,
       'fields'      => 'ids',
       'meta_query'  => [
         'relation' => 'AND',
@@ -1439,7 +1453,6 @@ class Membership_Bundle_Admin_Controller {
         // 'membership_user_uuid' is the persisted meta key, not 'person_uuid'.
         [ 'key' => 'membership_user_uuid', 'value' => $person_uuid ],
         [ 'key' => 'membership_tier_uuid', 'value' => $tier_uuid ],
-        [ 'key' => 'membership_status', 'value' => Wicket_Memberships::STATUS_ACTIVE ],
         // membership_bundle_id is never deleted once written, so standalone
         // means the key is absent (or empty on legacy/imported records).
         [
@@ -1450,7 +1463,22 @@ class Membership_Bundle_Admin_Controller {
       ],
     ] );
 
-    return (int) ( $posts[0] ?? 0 );
+    // Same rules as the portal's display. Without a bundle, only an active membership qualifies.
+    $bundle = $bundle_post_id > 0 ? new Membership_Bundle( $bundle_post_id ) : null;
+    if ( $bundle && $bundle->post_id > 0 ) {
+      $replaceable = $bundle->filter_self_serve_eligible_memberships( $candidate_ids );
+    } else {
+      $replaceable = array_values( array_filter( $candidate_ids, fn( $id ) => Wicket_Memberships::STATUS_ACTIVE === get_post_meta( $id, 'membership_status', true ) ) );
+    }
+
+    // Prefer an active membership over any other qualifying one.
+    foreach ( $replaceable as $id ) {
+      if ( Wicket_Memberships::STATUS_ACTIVE === get_post_meta( $id, 'membership_status', true ) ) {
+        return (int) $id;
+      }
+    }
+
+    return (int) ( $replaceable[0] ?? 0 );
   }
 
   /**

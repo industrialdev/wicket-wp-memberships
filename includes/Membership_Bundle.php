@@ -407,6 +407,91 @@ class Membership_Bundle {
   }
 
   /**
+   * Of the given memberships, return those whose tier and status allow them to join this bundle.
+   *
+   * This is the single definition of which memberships are eligible. It applies:
+   *   - the bundle config's eligible tiers (an empty list means every tier). A membership's tier
+   *     is its tier post ID meta, or its tier UUID when that meta is missing, and
+   *   - the status rule: pending, active and delayed, plus grace period when the
+   *     bundle's config opts in.
+   * It does not check whether a membership already belongs to a bundle, and it does not
+   * run the site filter. Callers handle those themselves, since the admin and the member
+   * portal treat them differently.
+   *
+   * Works on any number of memberships with a fixed number of database queries: post meta
+   * is loaded once for the whole batch and the config is read once.
+   *
+   * @param int[] $membership_post_ids Membership post IDs.
+   * @return int[] The eligible IDs, in the order given.
+   */
+  public function filter_eligible_memberships( array $membership_post_ids ): array {
+    $ids = array_values( array_unique( array_filter( array_map( 'intval', $membership_post_ids ) ) ) );
+    if ( empty( $ids ) ) {
+      return [];
+    }
+
+    update_meta_cache( 'post', $ids );
+
+    $statuses = $this->get_convertible_membership_statuses();
+    $config   = $this->get_config();
+
+    // Tier UUID => tier post ID for the config's eligible tiers, built once and only when a
+    // membership lacks its tier post ID meta (the portal matches memberships to tiers by UUID).
+    $tier_ids_by_uuid = null;
+
+    return array_values( array_filter(
+      $ids,
+      function ( int $membership_post_id ) use ( $statuses, $config, &$tier_ids_by_uuid ): bool {
+        if ( ! \in_array( get_post_meta( $membership_post_id, 'membership_status', true ), $statuses, true ) ) {
+          return false;
+        }
+
+        if ( ! $config instanceof Membership_Bundle_Config ) {
+          return true;
+        }
+
+        $tier_post_id = (int) get_post_meta( $membership_post_id, 'membership_tier_post_id', true );
+        if ( $tier_post_id <= 0 ) {
+          if ( null === $tier_ids_by_uuid ) {
+            $tier_ids_by_uuid = [];
+            foreach ( $config->get_eligible_tier_ids() as $eligible_tier_id ) {
+              $tier_uuid = strtolower( (string) ( new Membership_Tier( $eligible_tier_id ) )->get_mdp_tier_uuid() );
+              if ( '' !== $tier_uuid ) {
+                $tier_ids_by_uuid[ $tier_uuid ] = $eligible_tier_id;
+              }
+            }
+          }
+
+          $tier_post_id = $tier_ids_by_uuid[ strtolower( (string) get_post_meta( $membership_post_id, 'membership_tier_uuid', true ) ) ] ?? 0;
+        }
+
+        return $config->is_tier_eligible( $tier_post_id );
+      }
+    ) );
+  }
+
+  /**
+   * Of the given memberships, return those eligible for the member portal (self-serve).
+   *
+   * The portal is stricter than the admin: it starts from filter_eligible_memberships() and
+   * additionally refuses pending and delayed memberships. Like that method, it works on any
+   * number of memberships with a fixed number of queries.
+   *
+   * @param int[] $membership_post_ids Membership post IDs.
+   * @return int[] The eligible IDs, in the order given.
+   */
+  public function filter_self_serve_eligible_memberships( array $membership_post_ids ): array {
+    return array_values( array_filter(
+      $this->filter_eligible_memberships( $membership_post_ids ),
+      fn( int $membership_post_id ): bool => ! \in_array(
+        get_post_meta( $membership_post_id, 'membership_status', true ),
+        [ Wicket_Memberships::STATUS_PENDING, Wicket_Memberships::STATUS_DELAYED ],
+        true
+      )
+    ) );
+  }
+
+  /**
    * Find a WP user's standalone (not already in any bundle) active individual
    * memberships whose tier is eligible for this bundle's config — the
    * discovery step behind the bundle-side "Add Member" existing-membership
@@ -417,8 +502,6 @@ class Membership_Bundle {
    * @return array Each entry: membership_post_id, tier_post_id, tier_name, starts_at, ends_at, status.
    */
   public function get_eligible_memberships_for_user( int $user_id ): array {
-    $valid_statuses = $this->get_convertible_membership_statuses();
-
     $posts = get_posts( [
       'post_type'      => Helper::get_membership_cpt_slug(),
       'post_status'    => 'publish',
@@ -426,11 +509,13 @@ class Membership_Bundle {
       'fields'         => 'ids',
       'meta_query'     => [
         'relation' => 'AND',
-        [ 'key' => 'user_id',           'value' => $user_id ],
-        [ 'key' => 'membership_type',   'value' => 'individual' ],
-        [ 'key' => 'membership_status', 'value' => $valid_statuses, 'compare' => 'IN' ],
+        [ 'key' => 'user_id',         'value' => $user_id ],
+        [ 'key' => 'membership_type', 'value' => 'individual' ],
       ],
     ] );
+
+    // The shared tier and status rules decide which of this person's memberships qualify.
+    $posts = $this->filter_eligible_memberships( $posts );
 
     $memberships = [];
     foreach ( $posts as $membership_post_id ) {
@@ -448,9 +533,6 @@ class Membership_Bundle {
       }
 
       $tier_post_id = (int) get_post_meta( $membership_post_id, 'membership_tier_post_id', true );
-      if ( ! Membership_Bundle_Config::is_tier_eligible_for_bundle( $this, $tier_post_id ) ) {
-        continue;
-      }
 
       // Site-level rules run last, only on memberships our own rules already allow.
       $person_uuid = self::resolve_membership_person_uuid( $membership_post_id, $user_id );
@@ -726,9 +808,9 @@ class Membership_Bundle {
    * It runs the `wicket_mship_bundle_tier_eligibility_status` filter, the same hook the member
    * portal's Add Member modal uses, with the default 'eligible'. A callback may return the
    * portal's text states or a plain boolean:
-   *   - 'eligible' or true                    => eligible
-   *   - 'not_eligible', 'in_bundle' or false  => not eligible
-   *   - anything else (e.g. null)             => ignored, eligible
+   *   - 'eligible' or true  => eligible
+   *   - anything else       => not eligible ('not_eligible', 'in_bundle', false, and also null
+   *                            or an unknown value, so a callback that forgets to return fails closed)
    *
    * Call this only after the plugin's own rules have passed. It is meant for a site to narrow
    * eligibility (e.g. require an MDP person status), so a true result must never override a
@@ -783,8 +865,8 @@ class Membership_Bundle {
       return false;
     }
 
-    // A rejection is an explicit 'not_eligible', 'in_bundle' or false; any other value is ignored.
-    return ! ( false === $filtered || \in_array( $filtered, [ 'not_eligible', 'in_bundle' ], true ) );
+    // Fail closed: only an explicit 'eligible' or true passes.
+    return true === $filtered || 'eligible' === $filtered;
   }
 
   /**
@@ -795,7 +877,7 @@ class Membership_Bundle {
    *
    * @return string[]
    */
-  public function get_convertible_membership_statuses(): array {
+  private function get_convertible_membership_statuses(): array {
     $statuses = self::EXISTING_MEMBER_STATUSES;
 
     if ( Membership_Bundle_Config::bundle_allows_grace_period_members( $this ) ) {
