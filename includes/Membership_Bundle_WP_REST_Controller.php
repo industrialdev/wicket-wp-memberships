@@ -1373,7 +1373,8 @@ class Membership_Bundle_WP_REST_Controller extends \WP_REST_Controller {
 
     $replaceable_post_id = Membership_Bundle_Admin_Controller::find_replaceable_membership_for_person_and_tier(
       sanitize_text_field( (string) $request->get_param( 'person_uuid' ) ),
-      (int) $request->get_param( 'tier_post_id' )
+      (int) $request->get_param( 'tier_post_id' ),
+      (int) $request->get_param( 'bundle_post_id' )
     );
 
     if ( $replaceable_post_id > 0 ) {

@@ -33,6 +33,7 @@ const ModalFooter = styled.div`
  * @param {number}   props.membershipPostId   - WP post ID of the existing membership.
  * @param {number}   props.tierPostId         - WP post ID of the membership tier (from membership meta).
  * @param {string}   props.tierName           - Display name of the membership tier (from membership meta).
+ * @param {string}   props.membershipStatusSlug - Status slug of the existing membership (e.g. "grace_period").
  * @param {Function} props.onRequestClose
  * @param {Function} props.onSuccess          - Called after a successful add; parent should refresh.
  */
@@ -41,6 +42,7 @@ const AddToMembershipBundleModal = ({
   membershipPostId,
   tierPostId,
   tierName,
+  membershipStatusSlug,
   onRequestClose,
   onSuccess,
 }) => {
@@ -78,6 +80,12 @@ const AddToMembershipBundleModal = ({
           (bundle) =>
             !bundle.eligible_tier_ids?.length ||
             bundle.eligible_tier_ids.includes(Number(tierPostId)),
+        )
+        // A grace-period membership may only join bundles whose config opts in.
+        .filter(
+          (bundle) =>
+            membershipStatusSlug !== "grace_period" ||
+            !!bundle.allow_grace_period_members,
         )
         .map((bundle) => ({
           value: bundle.post_id,

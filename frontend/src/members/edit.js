@@ -868,6 +868,7 @@ const MemberEdit = ({ memberType, recordId, membershipUuid, individualMemberEdit
                                 membershipPostId={membership.data.membership_post_id}
                                 tierPostId={membership.data.membership_tier_post_id}
                                 tierName={membership.data.membership_tier_name}
+                                membershipStatusSlug={membership.data.membership_status_slug}
                                 onRequestClose={() => {
                                   membership.isAddToBundleOpen = false;
                                   setMemberships([...memberships]);

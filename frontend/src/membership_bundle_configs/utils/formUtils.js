@@ -60,6 +60,7 @@ export const createDefaultForm = (languageCodes = []) => {
         locales: createDefaultLocales(languageCodes),
       },
       eligible_tier_ids: [],
+      allow_grace_period_members: false,
     },
   };
 };
@@ -110,6 +111,10 @@ export const normalizeBundleConfigPostToForm = (post, languageCodes = []) => {
       eligible_tier_ids: Array.isArray(groupConfigData.eligible_tier_ids)
         ? groupConfigData.eligible_tier_ids.map((id) => parseInt(id, 10))
         : [],
+      allow_grace_period_members:
+        groupConfigData.allow_grace_period_members === true ||
+        groupConfigData.allow_grace_period_members === 1 ||
+        groupConfigData.allow_grace_period_members === "1",
     },
   };
 };
@@ -128,6 +133,8 @@ export const buildBundleConfigPayload = (form) => ({
         : 0,
     approval_required: !!form.bundle_config_data.approval_required,
     grant_owner_assignment: !!form.bundle_config_data.grant_owner_assignment,
+    allow_grace_period_members:
+      !!form.bundle_config_data.allow_grace_period_members,
     eligible_tier_ids: (form.bundle_config_data.eligible_tier_ids || []).map(
       (id) => parseInt(id, 10),
     ),
