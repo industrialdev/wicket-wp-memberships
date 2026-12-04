@@ -34,6 +34,7 @@ class Settings_Fields {
           'wicket_mship_hide_subscription_cancel' => 'Hide Subscription Self-Serve Cancellation',
           'wicket_mship_hide_subscription_reactivate' => 'Hide Subscription Self-Serve Reactivation',
           'wicket_mship_hide_subscription_resubscribe' => 'Hide Subscription Self-Serve Resubscribe',
+          'wicket_mship_hide_subscription_renew_now' => 'Hide Subscription Self-Serve Renew Now',
         ] ],
         'mdp_connection' => [ 'Wicket MDP', null, [
           'wicket_mship_mdp_timezone'         => 'MDP Timezone',
@@ -296,6 +297,17 @@ class Settings_Fields {
    */
   public static function wicket_mship_hide_subscription_resubscribe() {
     self::render_checkbox( 'wicket_mship_hide_subscription_resubscribe', 'Hide the Resubscribe button on the member\'s View Subscription page', 'Members will not be able to restart an ended subscription from that page.' );
+  }
+
+  /**
+   * Render the hide subscription self-serve Renew now (early renewal) checkbox.
+   *
+   * @see Utilities::maybe_hide_subscription_actions()
+   *
+   * @return void
+   */
+  public static function wicket_mship_hide_subscription_renew_now() {
+    self::render_checkbox( 'wicket_mship_hide_subscription_renew_now', 'Hide the Renew now button on the member\'s View Subscription page', 'Members will not be able to renew a subscription early from that page. Admins can still create renewal orders in WooCommerce.' );
   }
 
   /**

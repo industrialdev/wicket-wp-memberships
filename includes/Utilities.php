@@ -724,7 +724,7 @@ class Utilities {
   }
 
   /**
-   * Remove the Cancel, Reactivate and Resubscribe actions from the member's View Subscription page
+   * Remove the Cancel, Reactivate, Resubscribe and Renew now actions from the member's View Subscription page
    * when their Hide Subscription Self-Serve settings are on.
    *
    * Only hides the buttons; admins can still change subscriptions in WooCommerce.
@@ -734,6 +734,7 @@ class Utilities {
    * @see Settings_Fields::wicket_mship_hide_subscription_cancel()
    * @see Settings_Fields::wicket_mship_hide_subscription_reactivate()
    * @see Settings_Fields::wicket_mship_hide_subscription_resubscribe()
+   * @see Settings_Fields::wicket_mship_hide_subscription_renew_now()
    *
    * @param  array  $actions  Subscription actions from wcs_view_subscription_actions, keyed by action.
    *
@@ -750,6 +751,7 @@ class Utilities {
       'wicket_mship_hide_subscription_cancel'      => 'cancel',
       'wicket_mship_hide_subscription_reactivate'  => 'reactivate',
       'wicket_mship_hide_subscription_resubscribe' => 'resubscribe',
+      'wicket_mship_hide_subscription_renew_now'   => 'subscription_renewal_early',
     ];
 
     foreach ( $hideable as $setting => $action ) {
