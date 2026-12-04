@@ -14,6 +14,8 @@ class Membership_Tier_CPT_Hooks {
   const EDIT_PAGE_SLUG = 'wicket_membership_tier_edit';
   private $membership_tier_cpt_slug = '';
   private $membership_config_cpt_slug = '';
+  /** @var array|null MDP tiers for the "Update UUID" row action, fetched once per request. */
+  private $mdp_tiers = null;
 
   public function __construct() {
     $this->membership_tier_cpt_slug = Helper::get_membership_tier_cpt_slug();
@@ -307,9 +309,12 @@ class Membership_Tier_CPT_Hooks {
     if ( $column_name === 'config_name' ) {
       echo "<span style='white-space: nowrap;'>";
       $config = $tier->get_config();
-      echo $config->get_title();
-      if( $_ENV['WICKET_MSHIP_MULTI_TIER_RENEWALS'] && $config->is_multitier_renewal() ) {
-        echo ' (Multi-Tier)';
+      // get_config() returns false when the tier's config was deleted; leave the cell empty.
+      if ( $config ) {
+        echo $config->get_title();
+        if( $_ENV['WICKET_MSHIP_MULTI_TIER_RENEWALS'] && $config->is_multitier_renewal() ) {
+          echo ' (Multi-Tier)';
+        }
       }
       echo '</span>';
     }
@@ -351,27 +356,74 @@ class Membership_Tier_CPT_Hooks {
     }
   }
   
-  public function tier_id_post_link($actions, $post)
-  {
-      if ($post->post_type == $this->membership_tier_cpt_slug && ! empty( $_ENV['ALLOW_LOCAL_IMPORTS'] ))
-      {
-        $tier_uuid = get_post_meta($post->ID);
-        $tier_uuid = unserialize($tier_uuid['tier_data'][0])['mdp_tier_uuid'];
-        $individual_memberships = get_individual_memberships();
-        foreach($individual_memberships['data'] as $tier) {
-          $selected = $tier_uuid == $tier['id'] ? 'selected' : '';
-          $options[] = '<option '.$selected.' value="'.$tier['id'].'|'.$tier['attributes']['name_en'].'">'.$tier['attributes']['name_en'].'</option>';
-        }
-        $select = '<select style="width:175px;" id="tier_post_'.$post->ID.'" name="tier_uuid_changed">'.implode("\n",$options).'</select>';
-        $nonce = wp_create_nonce('tier_uuid_update_nonce');
-        $actions['tier_uuid_change'] = '
-          <a href="javascript:void(0)" class="show_change_tier_uuid" wicket-tier-id="'.$post->ID.'">Update UUID</a>
-          <div id="tier_div_'.$post->ID.'" class="" style="display:none">'.$select.'
-            <button id="tier_button_'.$post->ID.'" class="wicket_update_tier_uuid button" wicket-tier-post-id="'.$post->ID.'" data-nonce="'.$nonce.'">Set</button>
-          </div>
-        ';
-      }
+  /**
+   * Adds the "Update UUID" row action to each tier when local imports are allowed.
+   *
+   * The dropdown lists the MDP membership tiers. The action is left out when MDP
+   * returns no tiers, so an empty or unreachable MDP no longer fatals the list.
+   *
+   * @param array    $actions Row actions for the list table row.
+   * @param \WP_Post $post    The post in the row.
+   * @return array The row actions.
+   */
+  public function tier_id_post_link( $actions, $post ) {
+    if ( $post->post_type !== $this->membership_tier_cpt_slug || empty( $_ENV['ALLOW_LOCAL_IMPORTS'] ) ) {
       return $actions;
+    }
+
+    $mdp_tiers = $this->get_mdp_tiers();
+    if ( empty( $mdp_tiers ) ) {
+      return $actions;
+    }
+
+    $tier_data = get_post_meta( $post->ID, 'tier_data', true );
+    $tier_uuid = is_array( $tier_data ) ? ( $tier_data['mdp_tier_uuid'] ?? '' ) : '';
+
+    $options = [];
+    foreach ( $mdp_tiers as $tier ) {
+      $name      = $tier['attributes']['name_en'] ?? '';
+      $options[] = '<option ' . selected( $tier_uuid, $tier['id'], false ) . ' value="' . esc_attr( $tier['id'] . '|' . $name ) . '">' . esc_html( $name ) . '</option>';
+    }
+
+    $select = '<select style="width:175px;" id="tier_post_' . $post->ID . '" name="tier_uuid_changed">' . implode( "\n", $options ) . '</select>';
+    $nonce  = wp_create_nonce( 'tier_uuid_update_nonce' );
+    $actions['tier_uuid_change'] = '
+      <a href="javascript:void(0)" class="show_change_tier_uuid" wicket-tier-id="' . $post->ID . '">Update UUID</a>
+      <div id="tier_div_' . $post->ID . '" class="" style="display:none">' . $select . '
+        <button id="tier_button_' . $post->ID . '" class="wicket_update_tier_uuid button" wicket-tier-post-id="' . $post->ID . '" data-nonce="' . esc_attr( $nonce ) . '">Set</button>
+      </div>
+    ';
+
+    return $actions;
+  }
+
+  /**
+   * Gets the MDP membership tiers for the "Update UUID" dropdown, once per request.
+   *
+   * @return array MDP tier resources; empty when MDP returns none or the call fails.
+   */
+  private function get_mdp_tiers() {
+    if ( null !== $this->mdp_tiers ) {
+      return $this->mdp_tiers;
+    }
+
+    $this->mdp_tiers = [];
+    if ( ! function_exists( 'get_individual_memberships' ) ) {
+      return $this->mdp_tiers;
+    }
+
+    try {
+      $response = get_individual_memberships();
+    } catch ( \Throwable $e ) {
+      // No API client (unconfigured or unreachable MDP) makes the helper throw an Error.
+      return $this->mdp_tiers;
+    }
+
+    if ( is_array( $response ) && ! empty( $response['data'] ) && is_array( $response['data'] ) ) {
+      $this->mdp_tiers = $response['data'];
+    }
+
+    return $this->mdp_tiers;
   }
 
 }
