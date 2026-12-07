@@ -3892,12 +3892,23 @@ function get_item_data ( $other_data, $cart_item ) {
   /**
    * Published bundles each user's memberships belong to, as name/status pairs.
    *
-   * One query for the whole page; newest membership first, one entry per bundle.
+   * The status is the user's own membership status within that bundle, not the
+   * bundle's status. When a user holds several memberships in one bundle the entry
+   * reflects the newest one that passes the status filter.
    *
-   * @param  array  $user_ids  User IDs keyed by membership post ID.
+   * One query for the whole page; newest membership first, one entry per bundle.
+   * By default every membership counts, whatever its status. Pass $membership_statuses
+   * to keep only bundles the user holds a membership in with one of those statuses.
+   * Removing a member cancels their seat but leaves its membership_bundle_id meta in
+   * place, so callers that show current bundles should pass the live statuses.
+   *
+   * @param  array      $user_ids             User IDs keyed by membership post ID.
+   * @param  array|null $membership_statuses  Membership statuses to include, e.g.
+   *                                          [ 'active', 'grace_period' ]. Null (default)
+   *                                          applies no status filter.
    * @return array<string, array<int, array{name: string, status: string}>>  Keyed by user ID.
    */
-  private function get_membership_bundles_by_user_ids( array $user_ids ) {
+  private function get_membership_bundles_by_user_ids( array $user_ids, ?array $membership_statuses = null ) {
     global $wpdb;
     $user_ids = array_values( array_unique( array_filter( $user_ids, function ( $id ) {
       return $id !== '' && $id !== null;
@@ -3906,21 +3917,36 @@ function get_item_data ( $other_data, $cart_item ) {
       return [];
     }
     $placeholders = implode( ',', array_fill( 0, count( $user_ids ), '%s' ) );
+    $status_clause = '';
+    $status_args   = [];
+    if ( null !== $membership_statuses ) {
+      $status_args = array_values( $membership_statuses );
+      // An empty list can match nothing, and IN () is invalid SQL.
+      if ( empty( $status_args ) ) {
+        return [];
+      }
+      $status_clause = 'AND mstat.meta_value IN (' . implode( ',', array_fill( 0, count( $status_args ), '%s' ) ) . ')';
+    }
     $sql = $wpdb->prepare(
       "SELECT uid.meta_value AS user_id,
               b.ID AS bundle_id,
               b.post_title AS bundle_name,
-              bstat.meta_value AS bundle_status
+              mstat.meta_value AS membership_status
          FROM {$wpdb->posts} p
          INNER JOIN {$wpdb->postmeta} uid ON uid.post_id = p.ID AND uid.meta_key = 'user_id'
          INNER JOIN {$wpdb->postmeta} bid ON bid.post_id = p.ID AND bid.meta_key = 'membership_bundle_id'
          INNER JOIN {$wpdb->posts} b      ON b.ID = bid.meta_value AND b.post_type = %s AND b.post_status = 'publish'
-         LEFT JOIN  {$wpdb->postmeta} bstat ON bstat.post_id = b.ID AND bstat.meta_key = 'membership_status'
+         LEFT JOIN  {$wpdb->postmeta} mstat ON mstat.post_id = p.ID AND mstat.meta_key = 'membership_status'
         WHERE p.post_type = %s
           AND p.post_status = 'publish'
+          {$status_clause}
           AND uid.meta_value IN ({$placeholders})
         ORDER BY p.post_date DESC, p.ID ASC",
-      array_merge( [ Helper::get_membership_bundle_cpt_slug(), $this->membership_cpt_slug ], $user_ids )
+      array_merge(
+        [ Helper::get_membership_bundle_cpt_slug(), $this->membership_cpt_slug ],
+        $status_args,
+        $user_ids
+      )
     );
     $grouped = [];
     $seen    = [];
@@ -3931,7 +3957,7 @@ function get_item_data ( $other_data, $cart_item ) {
       $seen[ $row->user_id ][ $row->bundle_id ] = true;
       $grouped[ $row->user_id ][] = [
         'name'   => $row->bundle_name,
-        'status' => (string) $row->bundle_status,
+        'status' => (string) $row->membership_status,
       ];
     }
     return $grouped;
@@ -4100,8 +4126,18 @@ function get_item_data ( $other_data, $cart_item ) {
     // than one unbounded WP_Query per row.
     $tiers_by_key = $this->get_membership_tiers_by_group_key( $group_key, $page_keys );
 
-    // Bundles each individual row's user belongs to, also in one query.
-    $bundles_by_key = ( $type === 'organization' ) ? [] : $this->get_membership_bundles_by_user_ids( $page_keys );
+    // Bundles each individual row's user currently belongs to, also in one query.
+    // Live statuses only, like the Tier(s) column: a removed member's cancelled seat
+    // keeps its bundle link and must not keep the bundle on the row.
+    $bundles_by_key = ( $type === 'organization' ) ? [] : $this->get_membership_bundles_by_user_ids(
+      $page_keys,
+      [
+        Wicket_Memberships::STATUS_ACTIVE,
+        Wicket_Memberships::STATUS_DELAYED,
+        Wicket_Memberships::STATUS_GRACE,
+        Wicket_Memberships::STATUS_PENDING,
+      ]
+    );
 
     foreach ( $page_posts as $tier ) {
       $tier_meta = get_post_meta( $tier->ID );
