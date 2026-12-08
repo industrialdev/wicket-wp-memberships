@@ -426,9 +426,14 @@ class Helper {
    * Save a value as JSON meta, replacing the current value, so its escapes survive the save.
    *
    * WordPress runs wp_unslash() on every meta value it saves. A JSON string passed in as is loses
-   * the backslash of each escape: a name with a double quote becomes invalid JSON, and an accent
-   * becomes text such as u00e9. wp_slash() adds the backslashes the save removes, so the stored
-   * value is exactly wp_json_encode( $data ). Use this for every JSON meta write.
+   * the backslash of each escape: a name with a double quote becomes invalid JSON, and an escaped
+   * accent becomes text such as u00e9. The value is encoded with JSON_UNESCAPED_SLASHES and
+   * JSON_UNESCAPED_UNICODE, so "/" and accented letters are stored as themselves and do not depend
+   * on escaping. wp_slash() adds the backslashes the save removes from the escapes that remain
+   * (quotes, backslashes), so the stored value is exactly
+   * wp_json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ). A copy with no
+   * quotes, backslashes or accents is stored byte for byte as it was before this helper existed.
+   * Use this for every JSON meta write.
    *
    * @see atlas://quirks/membership-json-copies-lose-escapes.md
    *
@@ -441,7 +446,7 @@ class Helper {
    *                   the value changed, false on failure or when the stored value is the same.
    */
   public static function update_json_meta( string $meta_type, $object_id, string $meta_key, $data ) {
-    return update_metadata( $meta_type, $object_id, $meta_key, wp_slash( wp_json_encode( $data ) ) );
+    return update_metadata( $meta_type, $object_id, $meta_key, wp_slash( wp_json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) ) );
   }
 
   /**
@@ -462,7 +467,7 @@ class Helper {
    *                    true and the key already has a value.
    */
   public static function add_json_meta( string $meta_type, $object_id, string $meta_key, $data, bool $unique = false ) {
-    return add_metadata( $meta_type, $object_id, $meta_key, wp_slash( wp_json_encode( $data ) ), $unique );
+    return add_metadata( $meta_type, $object_id, $meta_key, wp_slash( wp_json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) ), $unique );
   }
 
   /**
