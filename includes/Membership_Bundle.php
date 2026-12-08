@@ -11,6 +11,34 @@ use Wicket_Memberships\Utilities;
  */
 class Membership_Bundle {
 
+  /**
+   * Renewal callout types — same strings as the individual-membership callout
+   * types returned by Membership_Controller::get_membership_callouts(), so ACC
+   * and the Membership Bundles List block share one vocabulary.
+   */
+  public const CALLOUT_EARLY_RENEWAL = 'early_renewal';
+  public const CALLOUT_GRACE_PERIOD  = 'grace_period';
+
+  /** Renewal flows a bundle can resolve to (see get_renewal_flow()). */
+  public const RENEWAL_FLOW_SUBSCRIPTION = 'subscription';
+  public const RENEWAL_FLOW_FORM_PAGE    = 'form_page';
+
+  /**
+   * MDP role that grants member-portal management of a bundle. Must be scoped to the
+   * bundle's organisation (role -> resource = that org). Filterable via
+   * wicket_mship_bundle_manager_role.
+   */
+  public const BUNDLE_MANAGER_ROLE = 'bundle_manager';
+
+  /**
+   * Per-request cache for check_current_user_access(): the bundle_manager role
+   * lookup is a live MDP call, and the detail template + admin-post handler
+   * may both ask for the same bundle in one request.
+   *
+   * @var array<string, true|\WP_Error>
+   */
+  private static array $access_cache = [];
+
   // Statuses an existing standalone membership may have to be converted into a bundle seat.
   private const EXISTING_MEMBER_STATUSES = [
     Wicket_Memberships::STATUS_PENDING,
@@ -850,6 +878,22 @@ class Membership_Bundle {
    *   MDP propagates the cancellation automatically from the bundle org record — a per-member
    *   call would be redundant and risk double-processing.
    *
+   * When $sync_mdp is true, the MDP call itself branches on whether the membership being
+   * cancelled has a `membership_bundle_id` — i.e. whether it's an MDP `person_memberships`
+   * record created under a bundle assignment (via wicket_assign_person_to_bundle_membership(),
+   * see Membership_Controller::create_mdp_record()) rather than a plain standalone one:
+   *
+   * - Bundle-linked: deleted outright via wicket_delete_person_membership(). A bundle seat has
+   *   no meaning outside the bundle, so removing the member is an unassignment, not a dated
+   *   cancellation — collapsing its dates via wicket_update_individual_membership_dates() (as
+   *   used to happen here unconditionally) leaves a live `person_memberships` record in MDP
+   *   that never gets removed, which is why members previously stayed visible there after
+   *   being removed from a bundle.
+   *
+   * - Not bundle-linked (e.g. add_member's existing_membership_post_id path, which may cancel a
+   *   standalone membership that was never in any bundle): the original date-collapse update
+   *   behavior is preserved, matching how non-bundle membership cancellation already works.
+   *
    * @param int  $membership_post_id
    * @param bool $sync_mdp Whether to push the cancellation to MDP. Default true.
    */
@@ -916,13 +960,43 @@ class Membership_Bundle {
     if ( $sync_mdp ) {
       $wicket_uuid = get_post_meta( $membership_post_id, 'membership_wicket_uuid', true );
       if ( ! empty( $wicket_uuid ) && empty( $this->bypass_wicket ) ) {
-        $membership_data = [
-          'membership_type'        => get_post_meta( $membership_post_id, 'membership_type', true ),
-          'membership_wicket_uuid' => $wicket_uuid,
-          'membership_starts_at'   => get_post_meta( $membership_post_id, 'membership_starts_at', true ),
-          'org_seats'              => get_post_meta( $membership_post_id, 'org_seats', true ),
-        ];
-        $mc->update_mdp_record( $membership_data, $meta_data );
+        // A bundle-linked seat's MDP record is a person_memberships assignment created via
+        // wicket_assign_person_to_bundle_membership() (see create_mdp_record()) — it represents
+        // membership in this bundle specifically, so removing the member means deleting that
+        // assignment, not date-collapsing a record meant to be kept around. Check the meta on
+        // membership_post_id itself, not $this->post_id: this method also cancels standalone
+        // memberships that were never in any bundle (add_member's existing_membership_post_id
+        // path), which must keep the original update-dates behavior instead.
+        $linked_bundle_id = (int) get_post_meta( $membership_post_id, 'membership_bundle_id', true );
+
+        if ( $linked_bundle_id > 0 ) {
+          if ( function_exists( 'wicket_delete_person_membership' ) ) {
+            $response = wicket_delete_person_membership( $wicket_uuid );
+            if ( is_wp_error( $response ) ) {
+              Wicket()->log()->error( 'Membership_Bundle::cancel_individual_membership: failed to delete bundle-linked person_membership from MDP', [
+                'source'             => 'wicket-memberships',
+                'bundle_post_id'     => $this->post_id,
+                'membership_post_id' => $membership_post_id,
+                'wicket_uuid'        => $wicket_uuid,
+                'error'              => $response->get_error_message(),
+              ] );
+            }
+          } else {
+            Wicket()->log()->error( 'Membership_Bundle::cancel_individual_membership: wicket_delete_person_membership() not available, skipping MDP unassignment', [
+              'source'             => 'wicket-memberships',
+              'bundle_post_id'     => $this->post_id,
+              'membership_post_id' => $membership_post_id,
+            ] );
+          }
+        } else {
+          $membership_data = [
+            'membership_type'        => get_post_meta( $membership_post_id, 'membership_type', true ),
+            'membership_wicket_uuid' => $wicket_uuid,
+            'membership_starts_at'   => get_post_meta( $membership_post_id, 'membership_starts_at', true ),
+            'org_seats'              => get_post_meta( $membership_post_id, 'org_seats', true ),
+          ];
+          $mc->update_mdp_record( $membership_data, $meta_data );
+        }
       } elseif ( empty( $wicket_uuid ) ) {
         Wicket()->log()->error( 'Membership_Bundle::cancel_individual_membership: no membership_wicket_uuid, skipping MDP sync', [
           'source'             => 'wicket-memberships',
@@ -1189,15 +1263,18 @@ class Membership_Bundle {
    *
    * Replicates the checkout-driven membership creation flow in code. Used only for the
    * keep_as_individual path in remove_member(). The resulting membership is identical to
-   * what a checkout purchase produces: WC order, WC subscription, MDP record, WP post,
-   * all post/order/subscription meta, and Action Scheduler lifecycle jobs.
+   * what a checkout purchase produces, minus the order: WC subscription, MDP record, WP post,
+   * all post/subscription meta, and Action Scheduler lifecycle jobs. No WC order is created,
+   * because the member is released from a term they already hold and owes no payment. The
+   * subscription has no parent order (parent_id 0), and the membership's parent order ID falls
+   * back to the subscription post ID. Renewal orders are generated later by the renewal flow.
    *
    * @param int    $user_id      WP user ID of the released member.
    * @param int    $tier_post_id Post ID of the individual Membership_Tier CPT.
    * @param int    $product_id   WC product ID (variation ID when present, else parent).
    * @param string $start_date   ISO 8601 UTC start date (today — resolved by remove_member()).
    * @param array  $bundle_dates  Date array from get_dates(): starts_at, ends_at, expires_at, early_renew_at.
-   * @param string $admin_note   Note added to the WC order and subscription explaining why they were created.
+   * @param string $admin_note   Note added to the WC subscription explaining why it was created.
    * @return int|\WP_Error New membership post ID on success, WP_Error on failure.
    */
   private function provision_standalone_individual_membership(
@@ -1225,35 +1302,15 @@ class Membership_Bundle {
     $config = $tier->get_config();
     $period = $config ? $config->get_period_data() : [ 'period_type' => 'year', 'period_count' => 1 ];
 
-    // --- Step 1: Create WC order (pending) — only when inside the renewal window ---
+    // --- Step 1: Resolve the product (no WC order is created) ---
     //
-    // A pending renewal order should only be generated when the member is actually
-    // inside the renewal window (at/after early_renew_at). Releasing someone from a
-    // bundle mid-term is not a renewal event — provisioning an order in that case
-    // would surface a spurious pending charge months before it's due. In that case
-    // skip the order and create an order-less subscription instead — WC Subscriptions'
-    // own core auto-renewal (wcs_create_renewal_order(), fired off the subscription's
-    // own next_payment date) does not require parent_id to be set, and this plugin's
-    // own bundle subscriptions (create_bundle_subscription()) are already created
-    // order-less, so this is a supported, precedented shape.
-    $now_ts            = current_datetime()->getTimestamp();
-    $early_renew_ts    = ! empty( $bundle_dates['early_renew_at'] ) ? strtotime( $bundle_dates['early_renew_at'] ) : strtotime( $bundle_dates['ends_at'] );
-    $in_renewal_window = $now_ts >= $early_renew_ts;
-
-    $order = null;
-    if ( $in_renewal_window ) {
-      $order = wc_create_order( [ 'customer_id' => $user_id ] );
-      if ( is_wp_error( $order ) ) {
-        Wicket()->log()->error( 'Membership_Bundle::provision_standalone_individual_membership: wc_create_order failed', [
-          'source'  => 'wicket-memberships',
-          'post_id' => $this->post_id,
-          'user_id' => $user_id,
-          'error'   => $order->get_error_message(),
-        ] );
-        return new \WP_Error( 'order_create_failed', __( 'Failed to create the WooCommerce order.', 'wicket-memberships' ) );
-      }
-    }
-
+    // Releasing a member from a bundle is not a purchase or a renewal event: they already
+    // hold the term through the bundle, so a pending order would be an unpayable-by-design
+    // charge that nothing ever settles (and paying it would create a duplicate membership).
+    // The subscription is created order-less instead. WC Subscriptions does not require
+    // parent_id to be set, and this plugin's own bundle subscriptions
+    // (create_bundle_subscription()) are already created order-less, so this is a supported,
+    // precedented shape. Renewal orders come from the renewal flow when one is needed.
     $wc_product = $product_id ? wc_get_product( $product_id ) : null;
 
     // wc_get_price_excluding_tax() is the correct source for line item pricing —
@@ -1261,33 +1318,12 @@ class Membership_Bundle {
     // what WC itself uses when building order items during checkout.
     $unit_price = $wc_product ? (float) wc_get_price_excluding_tax( $wc_product ) : 0.0;
 
-    if ( $order && $wc_product ) {
-      $item = new \WC_Order_Item_Product();
-      $item->set_product( $wc_product );
-      $item->set_quantity( 1 );
-      // set_product() populates name/tax class/IDs but NOT price. Set subtotal and
-      // total explicitly so calculate_totals() has values to sum.
-      $item->set_subtotal( $unit_price );
-      $item->set_total( $unit_price );
-      $order->add_item( $item );
-      $order->calculate_totals();
-    }
-
-    if ( $order ) {
-      // Order stays pending — this is an admin-driven record, not a payment transaction.
-      $order->save();
-
-      if ( ! empty( $admin_note ) ) {
-        $order->add_order_note( $admin_note );
-      }
-    }
-
     // --- Step 2: Create WC subscription explicitly ---
     //
-    // WCS does NOT auto-create a subscription for programmatic orders — that only fires
+    // WCS does NOT auto-create a subscription for programmatic records — that only fires
     // during actual checkout via woocommerce_checkout_order_processed. We must call
-    // wcs_create_subscription() explicitly. order_id is omitted (defaults to 0) when
-    // there's no order — WCS core tolerates parent_id = 0 without issue.
+    // wcs_create_subscription() explicitly. order_id is omitted (defaults to 0) because
+    // there is no order — WCS core tolerates parent_id = 0 without issue.
     $sub_args = [
       'customer_id'      => $user_id,
       'status'           => 'pending',
@@ -1295,16 +1331,12 @@ class Membership_Bundle {
       'billing_interval' => $period['period_count'],
       'start_date'       => date( 'Y-m-d H:i:s', strtotime( $bundle_dates['starts_at'] ) ),
     ];
-    if ( $order ) {
-      $sub_args['order_id'] = $order->get_id();
-    }
     $sub = wcs_create_subscription( $sub_args );
 
     if ( is_wp_error( $sub ) ) {
       Wicket()->log()->error( 'Membership_Bundle::provision_standalone_individual_membership: wcs_create_subscription failed', [
         'source'   => 'wicket-memberships',
         'post_id'  => $this->post_id,
-        'order_id' => $order ? $order->get_id() : 0,
         'error'    => $sub->get_error_message(),
       ] );
       return new \WP_Error( 'subscription_create_failed', __( 'Failed to create the WooCommerce subscription.', 'wicket-memberships' ) );
@@ -1369,11 +1401,11 @@ class Membership_Bundle {
     $early_renew_date_only = ! empty( $bundle_dates['early_renew_at'] ) ? $bundle_dates['early_renew_at'] : $bundle_dates['ends_at'];
 
     // get_membership_array_from_order_and_product_id() just reads post meta off whatever
-    // post ID it's given — it doesn't require that post to actually be a WC order. When
-    // there's no order (outside the renewal window), the subscription post id is used
-    // instead; the same _wicket_membership_{product_id} meta is written on both below.
+    // post ID it's given — it doesn't require that post to actually be a WC order. There is
+    // no order here, so the subscription post id is used as the parent order id, and the
+    // _wicket_membership_{product_id} meta is written on the subscription below.
     $membership = [
-      'membership_parent_order_id'                 => $order ? $order->get_id() : $sub->get_id(),
+      'membership_parent_order_id'                 => $sub->get_id(),
       'membership_subscription_id'                 => $sub->get_id(),
       'membership_product_id'                      => $product_id,
       'membership_tier_post_id'                    => $tier_post_id,
@@ -1401,12 +1433,9 @@ class Membership_Bundle {
       'membership_grace_period_days'               => $config ? $config->get_late_fee_window_days() : 0,
     ];
 
-    // Mirror the order/subscription post meta that catch_order_completed() writes at
+    // Mirror the subscription post meta that catch_order_completed() writes at
     // lines 364–370 of Membership_Controller. The AS job callbacks and renewal triggers
-    // look up membership data via this meta key on both the order and subscription.
-    if ( $order ) {
-      Helper::add_json_meta( 'post', $order->get_id(), '_wicket_membership_' . $product_id, $membership, true );
-    }
+    // look up membership data via this meta key on the subscription.
     Helper::add_json_meta( 'post', $sub->get_id(), '_wicket_membership_' . $product_id, $membership, true );
 
     // --- Step 4: Fire wicket_member_create_record ---
@@ -1515,9 +1544,12 @@ class Membership_Bundle {
    * calculate_totals() + save() once after all members are added. Leave true (default) for
    * single-member adds so the subscription total is always persisted correctly.
    *
+   * Additional line item meta (e.g. a client-specific member identifier) can be added via
+   * the `wicket_mship_bundle_line_item_meta` filter.
+   *
    * @param int  $membership_post_id   Post ID of the newly created individual membership.
    * @param int  $product_id           WC product ID to add (variation ID when present, else parent).
-   * @param int  $user_id              WP user ID of the member (for _member_name meta).
+   * @param int  $user_id             WP user ID of the member (for _member_name meta).
    * @param bool $recalculate_totals   Whether to call calculate_totals() after adding the item.
    * @return int|\WP_Error             WC order item ID on success, WP_Error on failure.
    */
@@ -1546,11 +1578,36 @@ class Membership_Bundle {
       return new \WP_Error( 'add_product_failed', __( 'Failed to add product to the bundle subscription.', 'wicket-memberships' ) );
     }
 
+    // _membership_post_id is written outside the filter so it can never be dropped or
+    // overwritten — remove_subscription_line_item() and renewal flows rely on it to find this item.
     wc_add_order_item_meta( $item_id, '_membership_post_id', $membership_post_id );
 
+    $meta = [];
     $user = get_user_by( 'id', $user_id );
     if ( $user ) {
-      wc_add_order_item_meta( $item_id, '_member_name', $user->display_name );
+      $meta['_member_name'] = $user->display_name;
+    }
+
+    // Environment-specific identifiers (e.g. OBA bar ID) are injected by the theme/site
+    // plugin rather than hard-coded here, since the source field differs per client.
+    $meta = apply_filters( 'wicket_mship_bundle_line_item_meta', $meta, [
+      'item_id'            => $item_id,
+      'membership_post_id' => $membership_post_id,
+      'product_id'         => $product_id,
+      'user_id'            => $user_id,
+      'bundle'             => $this,
+    ] );
+
+    if ( is_array( $meta ) ) {
+      foreach ( $meta as $key => $value ) {
+        if ( ! is_string( $key ) || '' === $key || '_membership_post_id' === $key ) {
+          continue;
+        }
+        if ( null === $value || '' === $value ) {
+          continue;
+        }
+        wc_add_order_item_meta( $item_id, $key, $value );
+      }
     }
 
     // Client-specific extension point: a child theme can inject additional line-item
@@ -3179,13 +3236,19 @@ class Membership_Bundle {
    * Build renewal/grace/pending callout arrays for all membership bundles owned by a user.
    *
    * Mirrors the shape of Membership_Controller::get_membership_callouts() so the ACC plugin
-   * can consume both with the same renderer. Called by the REST handler for
-   * GET /get_membership_bundle_callouts.
+   * can consume both with the same renderer. Called from
+   * Membership_Controller::get_membership_callouts(), which merges the result into the
+   * individual-membership callout feed ACC's ac-callout block reads.
    *
    * Three callout types are evaluated per bundle:
    * - pending_approval: status === 'pending' (no is_approval_required() gate — mirrors individual behavior)
-   * - early_renewal:    now >= early_renew_at && now < ends_at (skipped when early_renew_at is empty)
-   * - grace_period:     now > ends_at && now <= expires_at     (skipped when expires_at is empty)
+   * - early_renewal / grace_period: delegated to get_renewal_callout(), the same rules the
+   *   Membership Bundles List block's detail view uses, so both surfaces always agree.
+   *
+   * Renewal entries carry a `subscription_renewal.permalink` pointing at the configured
+   * "Manage Membership Bundles" page for that bundle, so ACC renders a button that lands
+   * the owner on the detail view — where the renewal summary modal / form-page link lives
+   * — instead of starting a renewal (and creating orders) from the ACC dashboard itself.
    *
    * @param int $user_id WP user ID of the bundle owner.
    * @return array{early_renewal: array, grace_period: array, pending_approval: array, group_owner: array, debug: array}
@@ -3196,10 +3259,7 @@ class Membership_Bundle {
     $pending_approval = [];
     $debug            = [];
 
-    $iso_code = apply_filters( 'wpml_current_language', null );
-    if ( empty( $iso_code ) ) {
-      $iso_code = substr( get_locale(), 0, 2 );
-    }
+    $iso_code = self::get_callout_language();
 
     // Find all bundles this user owns that are in a relevant status.
     $bundle_posts = get_posts( [
@@ -3214,19 +3274,25 @@ class Membership_Bundle {
         ],
         [
           'key'     => 'membership_status',
-          'value'   => [ 'active', 'delayed', 'grace-period', 'pending' ],
+          'value'   => [
+            Wicket_Memberships::STATUS_ACTIVE,
+            Wicket_Memberships::STATUS_DELAYED,
+            Wicket_Memberships::STATUS_GRACE,
+            Wicket_Memberships::STATUS_PENDING,
+          ],
           'compare' => 'IN',
         ],
       ],
     ] );
 
-    $current_time = time();
-    if ( ! empty( $_ENV['WICKET_MEMBERSHIPS_DEBUG_RENEW'] ) && ! empty( $_REQUEST['wicket_wp_membership_debug_days'] ) ) {
-      $current_time = strtotime( date( 'Y-m-d' ) . '+' . (int) $_REQUEST['wicket_wp_membership_debug_days'] . ' days' );
-    }
+    $current_time    = self::get_renewal_reference_time();
+    $manage_page_id  = Helper::get_membership_bundles_manage_page_id();
+    $manage_page_url = ( $manage_page_id > 0 && get_post_status( $manage_page_id ) === 'publish' )
+      ? get_permalink( $manage_page_id )
+      : '';
 
     foreach ( $bundle_posts as $post ) {
-      $bundle  = new self( $post->ID );
+      $bundle = new self( $post->ID );
       $config = $bundle->get_config();
       if ( ! $config ) {
         continue;
@@ -3253,13 +3319,14 @@ class Membership_Bundle {
           'membership_expires_at'     => $dates['expires_at'] ?? '',
           'membership_early_renew_at' => $dates['early_renew_at'] ?? '',
           'membership_parent_order_id' => '',
+          'org_uuid'                  => $bundle->get_org_uuid() ?: '',
         ],
       ];
 
       // Pending: fires on status alone — no is_approval_required() gate.
       // Note: ACC's renewal block skips pending status (handled by become_member block).
       // Group owner pending callouts are surfaced here but may not render in all ACC configs.
-      if ( $status === 'pending' ) {
+      if ( $status === Wicket_Memberships::STATUS_PENDING ) {
         $callout = [
           'type'         => 'pending_approval',
           'header'       => $config->get_approval_callout_header( $iso_code ),
@@ -3271,20 +3338,9 @@ class Membership_Bundle {
         continue;
       }
 
-      // Early renewal: skip if early_renew_at is not set.
-      if ( ! empty( $dates['early_renew_at'] ) ) {
-        $early_renew_at = strtotime( $dates['early_renew_at'] );
-        $ends_at        = $ends_at_ts;
-        if ( $current_time >= $early_renew_at && $current_time < $ends_at ) {
-          $callout = [
-            'type'         => 'early_renewal',
-            'header'       => $config->get_renewal_window_callout_header( $iso_code ),
-            'content'      => $config->get_renewal_window_callout_content( $iso_code ),
-            'button_label' => $config->get_renewal_window_callout_button_label( $iso_code ),
-          ];
-          $early_renewal[] = [ 'membership' => $membership_data, 'callout' => $callout ];
-          continue;
-        }
+      $renewal_callout = $bundle->get_renewal_callout( $iso_code, $current_time );
+      if ( ! $renewal_callout ) {
+        continue;
       }
 
       // Grace period: skip if expires_at is not set.
@@ -3316,6 +3372,1201 @@ class Membership_Bundle {
       'group_owner'      => [],  // reserved for future nested bundle-within-bundle callouts
       'debug'            => $debug,
     ];
+  }
+
+  // Coverage callout (member-facing).
+
+  /**
+   * Find the membership bundles currently paying for a user's own membership.
+   *
+   * A user is "covered" by a bundle when they hold a membership record linked to it
+   * (membership_bundle_id meta) whose status is active, delayed or grace_period, and the
+   * bundle itself is in one of those statuses. Pending and ended records are left out:
+   * the callout is about coverage the member has right now, not coverage being set up
+   * or already lapsed.
+   *
+   * Bundles the user owns are skipped — the owner manages the bundle through the
+   * Membership Bundles List block, and "contact the bundle owner" would point them at
+   * themselves.
+   *
+   * @param int $user_id WP user ID of the member.
+   * @return int[] Unique bundle post IDs, oldest membership first.
+   */
+  public static function get_covering_bundle_ids_for_user( int $user_id ): array {
+    return array_keys( self::get_covering_memberships_for_user( $user_id ) );
+  }
+
+  /**
+   * The member's covered membership records, keyed by the bundle paying for them.
+   *
+   * Same coverage rules as get_covering_bundle_ids_for_user(); the coverage callout also
+   * needs the records themselves so it can name the tiers each organization pays for.
+   *
+   * @param int $user_id WP user ID of the member.
+   * @return array<int, int[]> Bundle post ID => membership post IDs, oldest membership first.
+   */
+  public static function get_covering_memberships_for_user( int $user_id ): array {
+    if ( $user_id <= 0 ) {
+      return [];
+    }
+
+    $covered_statuses = [
+      Wicket_Memberships::STATUS_ACTIVE,
+      Wicket_Memberships::STATUS_DELAYED,
+      Wicket_Memberships::STATUS_GRACE,
+    ];
+
+    $membership_ids = get_posts( [
+      'post_type'   => Helper::get_membership_cpt_slug(),
+      'post_status' => 'publish',
+      'numberposts' => -1,
+      'fields'      => 'ids',
+      'orderby'     => 'ID',
+      'order'       => 'ASC',
+      'meta_query'  => [
+        'relation' => 'AND',
+        [
+          'key'   => 'user_id',
+          'value' => $user_id,
+        ],
+        [
+          'key'     => 'membership_bundle_id',
+          'value'   => 0,
+          'compare' => '>',
+          'type'    => 'NUMERIC',
+        ],
+        [
+          'key'     => 'membership_status',
+          'value'   => $covered_statuses,
+          'compare' => 'IN',
+        ],
+      ],
+    ] );
+
+    // A member can hold several tiers in the same bundle.
+    $bundle_memberships = [];
+    foreach ( $membership_ids as $membership_id ) {
+      $bundle_id = (int) get_post_meta( $membership_id, 'membership_bundle_id', true );
+      if ( $bundle_id > 0 ) {
+        $bundle_memberships[ $bundle_id ][] = (int) $membership_id;
+      }
+    }
+
+    $covering = [];
+    foreach ( $bundle_memberships as $bundle_id => $bundle_membership_ids ) {
+      $bundle = new self( $bundle_id );
+      if ( ! $bundle->post_id ) {
+        continue;
+      }
+
+      if ( ! in_array( $bundle->get_membership_status(), $covered_statuses, true ) ) {
+        continue;
+      }
+      if ( $bundle->get_owner_id() === $user_id ) {
+        continue;
+      }
+      $covering[ $bundle_id ] = $bundle_membership_ids;
+    }
+
+    return $covering;
+  }
+
+  /**
+   * Build the member's coverage callouts: one per organization paying for them.
+   *
+   * An organization often covers a member through several bundles (e.g. one for the
+   * association membership, one for sections), and those used to render as identical,
+   * repeated callouts. Bundles are grouped by org UUID so the member sees one callout per
+   * organization, listing every tier it pays for. Bundles without an org UUID stay on
+   * their own. The member doesn't need to know how the bundles are split, so the default
+   * wording names no bundle owner.
+   *
+   * @param int   $user_id  WP user ID of the member.
+   * @param array $settings Block settings, see get_coverage_callout().
+   * @return array[] Callouts in get_coverage_callout() shape plus `memberships` (covered
+   *   tier names, plain text) and `bundle_post_ids`, oldest membership first.
+   */
+  public static function get_coverage_callouts_for_user( int $user_id, array $settings = [] ): array {
+    $groups = [];
+    foreach ( self::get_covering_memberships_for_user( $user_id ) as $bundle_id => $membership_ids ) {
+      $bundle    = new self( $bundle_id );
+      $group_key = $bundle->get_org_uuid() ?: 'bundle-' . $bundle_id;
+
+      $groups[ $group_key ]['bundles'][] = $bundle;
+      foreach ( $membership_ids as $membership_id ) {
+        $groups[ $group_key ]['membership_ids'][] = $membership_id;
+      }
+    }
+
+    $callouts = [];
+    foreach ( $groups as $group ) {
+      // Wording is the same for every bundle of an organization, so the first one builds it.
+      $callout = $group['bundles'][0]->get_coverage_callout( $settings );
+      if ( ! $callout ) {
+        continue;
+      }
+
+      $tier_names = [];
+      foreach ( $group['membership_ids'] as $membership_id ) {
+        $tier_name = trim( (string) get_post_meta( $membership_id, 'membership_tier_name', true ) );
+        if ( $tier_name !== '' ) {
+          $tier_names[ $tier_name ] = $tier_name;
+        }
+      }
+
+      $callout['memberships']     = array_values( $tier_names );
+      $callout['bundle_post_ids'] = array_map( static fn( $bundle ) => $bundle->post_id, $group['bundles'] );
+      $callouts[]                 = $callout;
+    }
+
+    return $callouts;
+  }
+
+  /**
+   * Values for the coverage callout placeholders, for this bundle.
+   *
+   * {organization_name} and {bundle_owner_name} come from the bundle, so they differ per
+   * member. {site_name} and {site_name_contact_link} come from the block's settings.
+   *
+   * Values are plain text (not escaped), except {site_name_contact_link}, which is not
+   * returned here: it is HTML and is built by get_coverage_callout().
+   * Missing data falls back to generic wording rather than an empty string, so the
+   * sentence still reads correctly (e.g. "Your organization is currently paying…").
+   *
+   * @param string $site_name Site name from the block; empty = the WordPress site title.
+   * @return array<string, string> Placeholder token (with braces) => value.
+   */
+  public function get_coverage_callout_placeholders( string $site_name = '' ): array {
+    // org_name is denormalised onto the bundle at set_organization(); only fall back to
+    // the org lookup (cached option, else a live MDP call) when it is missing.
+    $org_name = (string) get_post_meta( $this->post_id, 'org_name', true );
+    if ( $org_name === '' ) {
+      $org      = $this->get_organization();
+      $org_name = is_array( $org ) && ! empty( $org['name'] ) ? (string) $org['name'] : '';
+    }
+
+    $owner     = $this->get_owner();
+    $site_name = trim( $site_name );
+
+    $placeholders = [
+      '{organization_name}' => $org_name !== '' ? $org_name : __( 'Your organization', 'wicket-memberships' ),
+      '{bundle_owner_name}' => ! empty( $owner['name'] ) ? $owner['name'] : __( 'your membership bundle administrator', 'wicket-memberships' ),
+      '{site_name}'         => $site_name !== '' ? $site_name : wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ),
+    ];
+
+    /**
+     * Filter the coverage callout placeholder values for a bundle.
+     *
+     * Add a key to support a new placeholder, or change a value. Values must be plain
+     * text; they are escaped on output.
+     *
+     * @param array<string, string> $placeholders Placeholder token => value.
+     * @param Membership_Bundle     $bundle       The covering bundle.
+     */
+    return (array) apply_filters( 'wicket_mship_bundle_coverage_callout_placeholders', $placeholders, $this );
+  }
+
+  /**
+   * Default coverage callout wording — the block's heading/message attribute defaults.
+   *
+   * @return array{heading: string, message: string}
+   */
+  public static function get_default_coverage_callout_copy(): array {
+    return [
+      'heading' => __( '{organization_name} is currently paying for the following:', 'wicket-memberships' ),
+      'message' => __( 'If you no longer work here, please contact your office administrator or the {site_name_contact_link} to update this information.', 'wicket-memberships' ),
+    ];
+  }
+
+  /**
+   * Build the member-facing coverage callout for this bundle.
+   *
+   * Wording comes from the Membership Bundle Coverage Callout block's settings; empty
+   * heading/message fall back to get_default_coverage_callout_copy(). Placeholders:
+   * {organization_name}, {bundle_owner_name}, {site_name}, {site_name_contact_link}
+   * (the site name linked to site_contact_link; plain site name when no link is set).
+   *
+   * Does not check who is viewing — callers decide that (see
+   * get_covering_bundle_ids_for_user()).
+   *
+   * @param array $settings {
+   *   @type string $heading           Heading text with placeholders.
+   *   @type string $message           Message text with placeholders (basic HTML allowed).
+   *   @type string $site_name         Value for {site_name}; empty = site title.
+   *   @type string $site_contact_link URL or mailto: for {site_name_contact_link}.
+   * }
+   * @return array{bundle_post_id: int, header: string, content: string}|null
+   *   header is plain text (escape with esc_html); content is sanitized HTML
+   *   (wp_kses_post, paragraphs added). Null when the filter hides it.
+   */
+  public function get_coverage_callout( array $settings = [] ): ?array {
+    if ( ! $this->post_id ) {
+      return null;
+    }
+
+    $defaults = self::get_default_coverage_callout_copy();
+    $heading  = trim( (string) ( $settings['heading'] ?? '' ) );
+    $message  = trim( (string) ( $settings['message'] ?? '' ) );
+    $heading  = $heading !== '' ? $heading : $defaults['heading'];
+    $message  = $message !== '' ? $message : $defaults['message'];
+
+    $placeholders = $this->get_coverage_callout_placeholders( (string) ( $settings['site_name'] ?? '' ) );
+    $contact_url  = esc_url( trim( (string) ( $settings['site_contact_link'] ?? '' ) ) );
+
+    // Heading is plain text: a link can't render there, so the link placeholder becomes
+    // the plain site name. Escaped later by the template.
+    $heading = wp_strip_all_tags( strtr( $heading, $placeholders + [
+      '{site_name_contact_link}' => $placeholders['{site_name}'],
+    ] ) );
+
+    // Message may contain editor HTML: escape the data values first so e.g. an org name
+    // from MDP can never inject markup, then sanitize the whole string.
+    $escaped_placeholders = array_map( 'esc_html', $placeholders );
+    $escaped_placeholders['{site_name_contact_link}'] = $contact_url !== ''
+      ? '<a href="' . $contact_url . '">' . $escaped_placeholders['{site_name}'] . '</a>'
+      : $escaped_placeholders['{site_name}'];
+
+    $content = wpautop( wp_kses_post( strtr( $message, $escaped_placeholders ) ) );
+
+    $callout = [
+      'bundle_post_id' => $this->post_id,
+      'header'         => $heading,
+      'content'        => $content,
+    ];
+
+    /**
+     * Filter the membership bundle coverage callout before it is rendered.
+     *
+     * Return null to hide the callout for this bundle.
+     *
+     * @param array|null        $callout  Callout data (see get_coverage_callout()).
+     * @param Membership_Bundle $bundle   The covering bundle.
+     * @param array             $settings Block settings passed to get_coverage_callout().
+     */
+    $callout = apply_filters( 'wicket_mship_bundle_coverage_callout', $callout, $this, $settings );
+
+    return is_array( $callout ) ? $callout : null;
+  }
+
+  // Renewal reminder (owner-facing, account centre landing page).
+
+  /**
+   * Bundles owned by a user that are currently due for renewal, for the
+   * Membership Bundle Renewal Reminder block and the account-menu badge.
+   *
+   * "Due" means get_renewal_callout() returns a callout, so this list always
+   * matches the bundles that show a "Renew" prompt on the detail view and a badge on
+   * the list view. Already-renewed terms, autopay early renewals, bundles with no usable
+   * renewal flow and the global "Disable Renewal Callouts" setting are all excluded
+   * there, so they are excluded here too.
+   *
+   * Memoised per request ($user_id + reference time): the account centre page renders
+   * both the nav badge (wp_head) and the reminder block, and each would otherwise walk
+   * every owned bundle's renewal orders again.
+   *
+   * @param int      $user_id WP user ID of the bundle owner.
+   * @param int|null $now     UTC timestamp; defaults to get_renewal_reference_time().
+   * @return array<int, array{
+   *   bundle_post_id: int,
+   *   type: string,
+   *   bundle_name: string,
+   *   org_name: string,
+   *   ends_at: string,
+   *   expires_at: string
+   * }> Soonest ends_at first. Names are plain text (escape on output); dates are the
+   *    raw ISO 8601 strings stored on the bundle.
+   */
+  public static function get_owner_renewal_due_bundles( int $user_id, ?int $now = null ): array {
+    static $cache = [];
+
+    if ( $user_id <= 0 ) {
+      return [];
+    }
+
+    $now       = $now ?? self::get_renewal_reference_time();
+    $cache_key = $user_id . ':' . $now;
+    if ( isset( $cache[ $cache_key ] ) ) {
+      return $cache[ $cache_key ];
+    }
+
+    // Only statuses get_renewal_state() can match — keeps the per-bundle order lookups
+    // in get_renewal_callout() to the few bundles that can actually qualify.
+    $bundle_ids = get_posts( [
+      'post_type'   => Helper::get_membership_bundle_cpt_slug(),
+      'post_status' => 'publish',
+      'numberposts' => -1,
+      'fields'      => 'ids',
+      'meta_query'  => [
+        'relation' => 'AND',
+        [
+          'key'   => 'user_id',
+          'value' => $user_id,
+        ],
+        [
+          'key'     => 'membership_status',
+          'value'   => [
+            Wicket_Memberships::STATUS_ACTIVE,
+            Wicket_Memberships::STATUS_DELAYED,
+            Wicket_Memberships::STATUS_GRACE,
+          ],
+          'compare' => 'IN',
+        ],
+      ],
+    ] );
+
+    $iso_code = self::get_callout_language();
+    $due      = [];
+
+    foreach ( $bundle_ids as $bundle_id ) {
+      $bundle = new self( (int) $bundle_id );
+      if ( ! $bundle->post_id ) {
+        continue;
+      }
+
+      $callout = $bundle->get_renewal_callout( $iso_code, $now );
+      if ( ! $callout ) {
+        continue;
+      }
+
+      $dates = $bundle->get_dates();
+      $due[] = [
+        'bundle_post_id' => $bundle->post_id,
+        'type'           => (string) $callout['type'],
+        'bundle_name'    => wp_specialchars_decode( $bundle->get_name(), ENT_QUOTES ),
+        // Denormalised at set_organization(); deliberately no live MDP fallback here —
+        // this runs on every account centre page load.
+        'org_name'       => wp_specialchars_decode( (string) get_post_meta( $bundle->post_id, 'org_name', true ), ENT_QUOTES ),
+        'ends_at'        => $dates['ends_at'] ?? '',
+        'expires_at'     => $dates['expires_at'] ?? '',
+      ];
+    }
+
+    // Most urgent first, so the bundle the owner should deal with next leads the list.
+    usort( $due, static function ( array $a, array $b ): int {
+      return (int) strtotime( $a['ends_at'] ) <=> (int) strtotime( $b['ends_at'] );
+    } );
+
+    $cache[ $cache_key ] = $due;
+    return $due;
+  }
+
+  /**
+   * Default renewal reminder wording — used when the block's heading/message/button
+   * label are empty. Pluralised on $count and switched to "overdue" wording when any of
+   * the bundles is already past its end date (grace period).
+   *
+   * @param int  $count  Number of bundles due.
+   * @param bool $lapsed Whether at least one bundle is in its grace period.
+   * @return array{heading: string, message: string, button_label: string}
+   */
+  public static function get_default_renewal_reminder_copy( int $count = 1, bool $lapsed = false ): array {
+    if ( $lapsed ) {
+      return [
+        'heading'      => _n(
+          'Your membership bundle renewal is overdue.',
+          'You have {bundle_count} membership bundles to renew, and at least one is overdue.',
+          $count,
+          'wicket-memberships'
+        ),
+        'message'      => __( 'Review and renew each bundle before its grace period ends to keep your members covered.', 'wicket-memberships' ),
+        'button_label' => _n( 'Review bundle', 'Review bundles', $count, 'wicket-memberships' ),
+      ];
+    }
+
+    return [
+      'heading'      => _n(
+        'Your membership bundle is due for renewal.',
+        'You have {bundle_count} membership bundles due for renewal.',
+        $count,
+        'wicket-memberships'
+      ),
+      'message'      => __( 'Review the members in each bundle and renew it from the Manage Group Membership page.', 'wicket-memberships' ),
+      'button_label' => _n( 'Review bundle', 'Review bundles', $count, 'wicket-memberships' ),
+    ];
+  }
+
+  /**
+   * URL of the configured "Manage Membership Bundles" page (Settings > Wicket
+   * Memberships > Membership Bundles), or '' when none is set or it is not published.
+   *
+   * Carries ?wicket_wp_membership_debug_days through when the QA date override is
+   * active, so a tester following the link sees the same simulated date there.
+   *
+   * @return string Unescaped URL.
+   */
+  public static function get_manage_bundles_page_url(): string {
+    $page_id = Helper::get_membership_bundles_manage_page_id();
+    if ( $page_id <= 0 || get_post_status( $page_id ) !== 'publish' ) {
+      return '';
+    }
+
+    $url = (string) get_permalink( $page_id );
+
+    // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- debug-only read, gated by env flag.
+    if ( $url !== '' && ! empty( $_ENV['WICKET_MEMBERSHIPS_DEBUG_RENEW'] ) && ! empty( $_GET['wicket_wp_membership_debug_days'] ) ) {
+      $url = add_query_arg( 'wicket_wp_membership_debug_days', (int) $_GET['wicket_wp_membership_debug_days'], $url ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+    }
+
+    return $url;
+  }
+
+  /**
+   * Build the owner-facing renewal reminder: one notice covering every bundle the user
+   * owns that is due for renewal.
+   *
+   * Deliberately does not start a renewal or create orders — an owner can have several
+   * bundles due in the same period, each renewed separately from its detail view. The
+   * reminder only says renewals are due and links to the Manage Membership Bundles page.
+   *
+   * @param int   $user_id  WP user ID of the bundle owner.
+   * @param array $settings {
+   *   Block attributes. Empty strings fall back to get_default_renewal_reminder_copy().
+   *
+   *   @type string $heading      Heading text; supports {bundle_count}.
+   *   @type string $message      Message text; supports {bundle_count}; basic HTML allowed.
+   *   @type string $button_label Button label.
+   * }
+   * @return array{
+   *   type: string,
+   *   header: string,
+   *   content: string,
+   *   button_label: string,
+   *   manage_url: string,
+   *   bundles: array
+   * }|null
+   *   type is grace_period when any bundle is lapsed, else early_renewal. header and
+   *   button_label are plain text (escape on output); content is sanitized HTML;
+   *   manage_url is unescaped ('' when no manage page is configured); bundles is
+   *   get_owner_renewal_due_bundles(). Null when nothing is due or the filter hides it.
+   */
+  public static function get_renewal_reminder( int $user_id, array $settings = [] ): ?array {
+    $bundles = self::get_owner_renewal_due_bundles( $user_id );
+    if ( empty( $bundles ) ) {
+      return null;
+    }
+
+    $count  = count( $bundles );
+    $lapsed = in_array( self::CALLOUT_GRACE_PERIOD, array_column( $bundles, 'type' ), true );
+
+    // Per-field fallback, so an editor can override just the button label, say.
+    $defaults = self::get_default_renewal_reminder_copy( $count, $lapsed );
+    $heading  = trim( (string) ( $settings['heading'] ?? '' ) );
+    $message  = trim( (string) ( $settings['message'] ?? '' ) );
+    $button   = trim( (string) ( $settings['button_label'] ?? '' ) );
+    $heading  = $heading !== '' ? $heading : $defaults['heading'];
+    $message  = $message !== '' ? $message : $defaults['message'];
+    $button   = $button !== '' ? $button : $defaults['button_label'];
+
+    $placeholders = [
+      '{bundle_count}' => number_format_i18n( $count ),
+    ];
+
+    $reminder = [
+      'type'         => $lapsed ? self::CALLOUT_GRACE_PERIOD : self::CALLOUT_EARLY_RENEWAL,
+      'header'       => wp_strip_all_tags( strtr( $heading, $placeholders ) ),
+      'content'      => wpautop( wp_kses_post( strtr( $message, $placeholders ) ) ),
+      'button_label' => wp_strip_all_tags( strtr( $button, $placeholders ) ),
+      'manage_url'   => self::get_manage_bundles_page_url(),
+      'bundles'      => $bundles,
+    ];
+
+    /**
+     * Filter the owner-facing membership bundle renewal reminder before it is rendered.
+     *
+     * Return null to hide it. To hide a single bundle from the reminder and from the
+     * other renewal prompts alike, filter wicket_mship_bundle_renewal_callout instead.
+     *
+     * @param array|null $reminder Reminder data (see get_renewal_reminder()).
+     * @param int        $user_id  The bundle owner.
+     * @param array      $settings Block settings passed to get_renewal_reminder().
+     */
+    $reminder = apply_filters( 'wicket_mship_bundle_renewal_reminder', $reminder, $user_id, $settings );
+
+    return is_array( $reminder ) ? $reminder : null;
+  }
+
+  // Renewal callouts (member-facing).
+
+  /**
+   * Resolve the language code used to pick localized callout copy from the bundle config.
+   *
+   * Same resolution as Membership_Controller::get_membership_callouts(): WPML's current
+   * language when available, otherwise the two-letter prefix of the site locale.
+   *
+   * @return string
+   */
+  public static function get_callout_language(): string {
+    $iso_code = apply_filters( 'wpml_current_language', null );
+    if ( empty( $iso_code ) ) {
+      $iso_code = substr( get_locale(), 0, 2 );
+    }
+    return (string) $iso_code;
+  }
+
+  /**
+   * "Now" as a UTC timestamp for renewal-window checks.
+   *
+   * Honors the existing QA override used by individual-membership callouts: when
+   * WICKET_MEMBERSHIPS_DEBUG_RENEW is enabled, `?wicket_wp_membership_debug_days=N`
+   * (GET or POST) shifts "now" by N days so the renewal window / grace period can be
+   * exercised without editing dates.
+   *
+   * Uses time() rather than current_time( 'timestamp' ): bundle dates are stored as
+   * ISO 8601 strings with an offset, so strtotime() on them already yields a true UTC
+   * timestamp, and current_time( 'timestamp' ) would skew the comparison by the site's
+   * GMT offset.
+   *
+   * @return int
+   */
+  public static function get_renewal_reference_time(): int {
+    $now = time();
+
+    // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- debug-only read, gated by env flag.
+    if ( ! empty( $_ENV['WICKET_MEMBERSHIPS_DEBUG_RENEW'] ) && ! empty( $_REQUEST['wicket_wp_membership_debug_days'] ) ) {
+      $days = (int) $_REQUEST['wicket_wp_membership_debug_days']; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+      $now  = (int) strtotime( sprintf( '%+d days', $days ), $now );
+    }
+
+    return $now;
+  }
+
+  /**
+   * Determine which renewal callout (if any) applies to this bundle right now.
+   *
+   * Both states are derived from dates, the same way individual-membership callouts are
+   * (Membership_Controller::get_membership_callouts()):
+   * - early_renewal: early_renew_at <= now < ends_at
+   * - grace_period:  ends_at <= now <= expires_at
+   *
+   * membership_status is only a gate (active, delayed or grace_period). It is not what
+   * picks the state: the daily cron moves a bundle to grace_period up to a day after
+   * ends_at (later if WP-Cron is late), and keying off status left that stretch with no
+   * callout at all.
+   *
+   * @param int|null $now UTC timestamp; defaults to get_renewal_reference_time().
+   * @return string|null self::CALLOUT_EARLY_RENEWAL, self::CALLOUT_GRACE_PERIOD, or null.
+   */
+  public function get_renewal_state( ?int $now = null ): ?string {
+    if ( ! $this->post_id ) {
+      return null;
+    }
+
+    // Status gate: admin-set expired/cancelled (and pending) bundles never get a renewal
+    // callout, whatever their dates say.
+    $status = $this->get_membership_status();
+    $eligible_statuses = [
+      Wicket_Memberships::STATUS_ACTIVE,
+      Wicket_Memberships::STATUS_DELAYED,
+      Wicket_Memberships::STATUS_GRACE,
+    ];
+    if ( ! in_array( $status, $eligible_statuses, true ) ) {
+      return null;
+    }
+
+    $dates          = $this->get_dates();
+    $ends_at        = ! empty( $dates['ends_at'] ) ? strtotime( $dates['ends_at'] ) : false;
+    $expires_at     = ! empty( $dates['expires_at'] ) ? strtotime( $dates['expires_at'] ) : false;
+    $early_renew_at = ! empty( $dates['early_renew_at'] ) ? strtotime( $dates['early_renew_at'] ) : false;
+
+    // Every window is measured against ends_at; without it there is nothing to compare.
+    if ( ! $ends_at ) {
+      return null;
+    }
+
+    $now = $now ?? self::get_renewal_reference_time();
+
+    // Grace period is checked first so a bundle past ends_at is never reported as
+    // early_renewal. Needs a configured grace period (expires_at after ends_at).
+    if ( $expires_at && $expires_at > $ends_at && $now >= $ends_at && $now <= $expires_at ) {
+      return self::CALLOUT_GRACE_PERIOD;
+    }
+
+    // Renewal window: only when one is configured.
+    if ( $early_renew_at && $now >= $early_renew_at && $now < $ends_at ) {
+      return self::CALLOUT_EARLY_RENEWAL;
+    }
+
+    return null;
+  }
+
+  /**
+   * Whether the bundle is in its grace period right now.
+   *
+   * True when the stored status is grace_period, or when the dates say so
+   * (get_renewal_state() — ends_at <= now <= expires_at). The date check covers the
+   * gap before the daily cron flips the status, and honors the
+   * wicket_wp_membership_debug_days QA override via get_renewal_reference_time(),
+   * so this always agrees with the grace-period renewal callout.
+   *
+   * @param int|null $now UTC timestamp; defaults to get_renewal_reference_time().
+   * @return bool
+   */
+  public function is_in_grace_period( ?int $now = null ): bool {
+    if ( ! $this->post_id ) {
+      return false;
+    }
+
+    if ( $this->get_membership_status() === Wicket_Memberships::STATUS_GRACE ) {
+      return true;
+    }
+
+    return $this->get_renewal_state( $now ) === self::CALLOUT_GRACE_PERIOD;
+  }
+
+  /**
+   * Build the renewal callout for this bundle, or null when none should be shown.
+   *
+   * Single source of truth for both the Membership Bundles List block's detail view
+   * (templates/account-membership-bundles/renewal-callout.php) and the ACC feed
+   * (get_owner_callouts()). Does not check who is viewing — callers are responsible for
+   * restricting it to the bundle owner.
+   *
+   * @param string   $iso_code Language for config callout copy; defaults to get_callout_language().
+   * @param int|null $now      UTC timestamp; defaults to get_renewal_reference_time().
+   * @return array{
+   *   type: string,
+   *   header: string,
+   *   content: string,
+   *   button_label: string,
+   *   flow: string,
+   *   form_url: string,
+   *   late_fee_product_id: int
+   * }|null
+   */
+  public function get_renewal_callout( string $iso_code = '', ?int $now = null ): ?array {
+    // Same global kill switch as individual-membership callouts
+    // (Settings > "Disable Renewal Callouts").
+    if ( ! empty( $_ENV['WICKET_MSHIP_DISABLE_RENEWALS'] ) ) {
+      return null;
+    }
+
+    $config = $this->get_config();
+    if ( ! $config ) {
+      return null;
+    }
+
+    $state = $this->get_renewal_state( $now );
+    if ( ! $state ) {
+      return null;
+    }
+
+    // An order has already been paid for this term (or the renewal batch is running) —
+    // prompting again would invite a second payment for the same period.
+    if ( $this->is_renewal_underway() ) {
+      return null;
+    }
+
+    $flow = $this->get_renewal_flow();
+    if ( ! $flow ) {
+      return null;
+    }
+
+    // Autopay will renew the bundle on its own at ends_at; an early-renewal prompt would
+    // only duplicate that. Grace period is still shown — past ends_at with no paid
+    // renewal (is_renewal_underway() above) means autopay did not complete. Form-page renewals can't be completed by autopay at all, so
+    // they are never suppressed here (same rule as individual Form Flow renewals).
+    if ( $state === self::CALLOUT_EARLY_RENEWAL && $flow === self::RENEWAL_FLOW_SUBSCRIPTION && $this->is_autopay_active() ) {
+      return null;
+    }
+
+    $iso_code = $iso_code !== '' ? $iso_code : self::get_callout_language();
+
+    if ( $state === self::CALLOUT_GRACE_PERIOD ) {
+      $header       = $config->get_late_fee_window_callout_header( $iso_code );
+      $content      = $config->get_late_fee_window_callout_content( $iso_code );
+      $button_label = $config->get_late_fee_window_callout_button_label( $iso_code );
+      $default_head = __( 'Lapsed - Renew your Bundle Membership', 'wicket-memberships' );
+    } else {
+      $header       = $config->get_renewal_window_callout_header( $iso_code );
+      $content      = $config->get_renewal_window_callout_content( $iso_code );
+      $button_label = $config->get_renewal_window_callout_button_label( $iso_code );
+      $default_head = __( 'Renew your Bundle Membership', 'wicket-memberships' );
+    }
+
+    $late_fee_product_id = $state === self::CALLOUT_GRACE_PERIOD
+      ? (int) $config->get_late_fee_window_product_id()
+      : 0;
+
+    $callout = [
+      'type'                => $state,
+      'header'              => trim( (string) $header ) !== '' ? (string) $header : $default_head,
+      'content'             => (string) ( $content ?: '' ),
+      'button_label'        => trim( (string) $button_label ) !== '' ? (string) $button_label : __( 'Renew your membership', 'wicket-memberships' ),
+      'flow'                => $flow,
+      'form_url'            => $flow === self::RENEWAL_FLOW_FORM_PAGE ? $this->get_renewal_form_url( $late_fee_product_id ) : '',
+      'late_fee_product_id' => $late_fee_product_id,
+    ];
+
+    /**
+     * Filter the membership bundle renewal callout before it is rendered.
+     *
+     * Return null to hide the callout for this bundle.
+     *
+     * @param array|null        $callout Callout data (see get_renewal_callout() return shape).
+     * @param Membership_Bundle $bundle  The bundle being evaluated.
+     */
+    $callout = apply_filters( 'wicket_mship_bundle_renewal_callout', $callout, $this );
+
+    return is_array( $callout ) ? $callout : null;
+  }
+
+  /**
+   * Resolve how this bundle is renewed: via a renewal order on its subscription, or via a form page.
+   *
+   * A bundle-level renewal type (set on the admin edit screen) overrides the config;
+   * 'inherited' (or no value) defers to the config's renewal_type.
+   *
+   * @return string self::RENEWAL_FLOW_FORM_PAGE, self::RENEWAL_FLOW_SUBSCRIPTION, or '' when neither is usable.
+   */
+  public function get_renewal_flow(): string {
+    if ( $this->get_renewal_form_page_id() > 0 ) {
+      return self::RENEWAL_FLOW_FORM_PAGE;
+    }
+
+    return $this->get_subscription_id() ? self::RENEWAL_FLOW_SUBSCRIPTION : '';
+  }
+
+  /**
+   * Get the published form page used to renew this bundle, if the bundle renews via form page.
+   *
+   * @return int Page ID, or 0 when the bundle does not renew via a (published) form page.
+   */
+  public function get_renewal_form_page_id(): int {
+    $renewal_type = (string) get_post_meta( $this->post_id, 'membership_renewal_type', true );
+
+    if ( $renewal_type !== '' && $renewal_type !== 'inherited' ) {
+      // Bundle-level override. build_normalized_bundle_edit_fields() keeps these two
+      // meta values mutually exclusive, so the form page wins only when subscription
+      // renewal is not flagged.
+      $page_id = ! empty( get_post_meta( $this->post_id, 'membership_next_tier_subscription_renewal', true ) )
+        ? 0
+        : (int) get_post_meta( $this->post_id, 'membership_next_tier_form_page_id', true );
+    } else {
+      $config  = $this->get_config();
+      $page_id = ( $config && $config->get_renewal_type() === 'form_page' )
+        ? (int) $config->get_renewal_form_page_id()
+        : 0;
+    }
+
+    return ( $page_id > 0 && get_post_status( $page_id ) === 'publish' ) ? $page_id : 0;
+  }
+
+  /**
+   * Build the renewal form page URL for this bundle.
+   *
+   * Query args follow the individual Form Flow renewal link built by ACC
+   * (org_uuid, late_fee_product_id), with bundle_post_id_renew identifying the bundle.
+   *
+   * @param int $late_fee_product_id Appended only when > 0 (grace period with a late fee product).
+   * @return string Empty string when the bundle has no form page.
+   */
+  public function get_renewal_form_url( int $late_fee_product_id = 0 ): string {
+    $page_id = $this->get_renewal_form_page_id();
+
+    if ( ! $page_id ) {
+      return '';
+    }
+
+    $args = [ 'bundle_post_id_renew' => $this->post_id ];
+
+    $org_uuid = $this->get_org_uuid();
+    if ( $org_uuid ) {
+      $args['org_uuid'] = $org_uuid;
+    }
+    if ( $late_fee_product_id > 0 ) {
+      $args['late_fee_product_id'] = $late_fee_product_id;
+    }
+
+    return add_query_arg( $args, get_permalink( $page_id ) );
+  }
+
+  /**
+   * Whether this bundle's current term has already been renewed (or a renewal payment is in flight).
+   *
+   * True when either:
+   * - handle_bundle_renewal() has stamped membership_renewal_processing with this bundle as the
+   *   old term (the meta is written to both old and new posts; only the old one is "renewed"), or
+   * - a renewal order on the bundle subscription, created inside the current renewal window, is
+   *   already paid or awaiting payment confirmation (processing / on-hold / completed).
+   *
+   * Orders created before the window opened belong to a previous term and are ignored — the
+   * subscription is reused across terms, so its renewal history spans every year of the bundle.
+   *
+   * @return bool
+   */
+  public function is_renewal_underway(): bool {
+    $processing = json_decode( (string) get_post_meta( $this->post_id, 'membership_renewal_processing', true ), true );
+    if ( is_array( $processing ) && (int) ( $processing['old_bundle_post_id'] ?? 0 ) === $this->post_id ) {
+      return true;
+    }
+
+    foreach ( $this->get_current_term_renewal_orders() as $order ) {
+      if ( $order->has_status( [ 'processing', 'on-hold', 'completed' ] ) ) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Whether the bundle subscription will renew itself automatically at ends_at.
+   *
+   * Same checks as the individual-membership autopay skip in
+   * Membership_Controller::get_membership_callouts(): automatic (not manual) renewal, an
+   * upcoming next_payment date, and a subscription status that WCS will actually process.
+   *
+   * @return bool
+   */
+  public function is_autopay_active(): bool {
+    $subscription = $this->get_subscription();
+    if ( ! $subscription ) {
+      return false;
+    }
+
+    if ( $subscription->get_requires_manual_renewal() ) {
+      return false;
+    }
+
+    if ( ! $subscription->has_status( 'active' ) ) {
+      return false;
+    }
+
+    $next_payment = (int) $subscription->get_time( 'next_payment' );
+    return $next_payment > time();
+  }
+
+  /**
+   * Load the bundle's WooCommerce subscription.
+   *
+   * @return \WC_Subscription|null
+   */
+  public function get_subscription(): ?\WC_Subscription {
+    $subscription_id = $this->get_subscription_id();
+    if ( ! $subscription_id || ! function_exists( 'wcs_get_subscription' ) ) {
+      return null;
+    }
+
+    $subscription = wcs_get_subscription( $subscription_id );
+    return $subscription instanceof \WC_Subscription ? $subscription : null;
+  }
+
+  /**
+   * Renewal orders on the bundle subscription created since this term's renewal window opened.
+   *
+   * @return \WC_Order[]
+   */
+  private function get_current_term_renewal_orders(): array {
+    $subscription = $this->get_subscription();
+    if ( ! $subscription ) {
+      return [];
+    }
+
+    // The term's renewal window opens at the earlier of early_renew_at and ends_at. Taking
+    // the minimum guards against an early_renew_at that was left pointing past ends_at
+    // (e.g. after a date edit), which would otherwise hide every order for this term.
+    $dates      = $this->get_dates();
+    $candidates = array_filter( [
+      ! empty( $dates['early_renew_at'] ) ? (int) strtotime( $dates['early_renew_at'] ) : 0,
+      ! empty( $dates['ends_at'] ) ? (int) strtotime( $dates['ends_at'] ) : 0,
+    ] );
+    if ( ! $candidates ) {
+      return [];
+    }
+    $window_ts = min( $candidates );
+
+    $orders = [];
+    foreach ( $subscription->get_related_orders( 'ids', 'renewal' ) as $order_id ) {
+      $order = wc_get_order( $order_id );
+      if ( ! $order || ! $order->get_date_created() ) {
+        continue;
+      }
+      if ( $order->get_date_created()->getTimestamp() < $window_ts ) {
+        continue;
+      }
+      $orders[] = $order;
+    }
+
+    return $orders;
+  }
+
+  /**
+   * Summarize the memberships a renewal order would bill, grouped by tier.
+   *
+   * Counts the bundle subscription's line items that carry _membership_post_id — the same
+   * set handle_bundle_renewal() provisions from — rather than get_individual_memberships(),
+   * so the number shown in the renewal modal is exactly what the order will contain.
+   *
+   * @return array{total: int, tiers: array<int, array{name: string, count: int}>}
+   */
+  public function get_renewal_summary(): array {
+    $summary      = [ 'total' => 0, 'tiers' => [] ];
+    $subscription = $this->get_subscription();
+    if ( ! $subscription ) {
+      return $summary;
+    }
+
+    $counts = [];
+    foreach ( $subscription->get_items() as $item ) {
+      $membership_post_id = (int) $item->get_meta( '_membership_post_id', true );
+      if ( $membership_post_id <= 0 ) {
+        continue;
+      }
+
+      $tier_name = (string) get_post_meta( $membership_post_id, 'membership_tier_name', true );
+      if ( $tier_name === '' ) {
+        $tier_name = $item->get_name();
+      }
+
+      $counts[ $tier_name ] = ( $counts[ $tier_name ] ?? 0 ) + 1;
+      $summary['total']++;
+    }
+
+    ksort( $counts, SORT_NATURAL | SORT_FLAG_CASE );
+    foreach ( $counts as $name => $count ) {
+      $summary['tiers'][] = [ 'name' => (string) $name, 'count' => (int) $count ];
+    }
+
+    return $summary;
+  }
+
+  /**
+   * Get a payable renewal order for this bundle, creating one only when none is pending.
+   *
+   * Member-facing counterpart of POST /bundle/{id}/create_renewal_order (admin), which always
+   * creates a new order. Here a pending/failed renewal order from the current renewal window is
+   * reused, so clicking "Generate Order" more than once (or abandoning checkout and coming back)
+   * never stacks up duplicate invoices for the same term.
+   *
+   * Validation is repeated server-side rather than trusting that the callout was showing: the
+   * window may have closed, or the bundle been renewed elsewhere, since the page was rendered.
+   *
+   * @return \WC_Order|\WP_Error
+   */
+  public function get_or_create_renewal_order() {
+    if ( ! function_exists( 'wcs_create_renewal_order' ) ) {
+      return new \WP_Error( 'wcs_inactive', 'WooCommerce Subscriptions is not active.' );
+    }
+
+    // Callout rules are the gate: if the owner would not see a callout, they cannot order.
+    $callout = $this->get_renewal_callout();
+    if ( ! $callout ) {
+      return new \WP_Error( 'not_renewable', 'This membership bundle is not currently open for renewal.' );
+    }
+
+    if ( $callout['flow'] !== self::RENEWAL_FLOW_SUBSCRIPTION ) {
+      return new \WP_Error( 'form_page_flow', 'This membership bundle renews through a form.' );
+    }
+
+    $subscription = $this->get_subscription();
+    if ( ! $subscription ) {
+      return new \WP_Error( 'no_subscription', 'This membership bundle has no linked WooCommerce subscription.' );
+    }
+
+    if ( $this->get_renewal_summary()['total'] === 0 ) {
+      return new \WP_Error( 'no_members', 'This membership bundle has no memberships to renew.' );
+    }
+
+    // Reuse an unpaid order from this term before creating another.
+    $order = null;
+    foreach ( $this->get_current_term_renewal_orders() as $candidate ) {
+      if ( $candidate->has_status( [ 'pending', 'failed' ] ) ) {
+        $order = $candidate;
+        break;
+      }
+    }
+
+    $is_new_order = ! $order;
+    $order        = Membership_Bundle_Renewal_Order_Controller::get_payable_renewal_order( $subscription, $order );
+    if ( is_wp_error( $order ) ) {
+      return $order;
+    }
+
+    if ( $is_new_order ) {
+      $order->add_order_note( sprintf(
+        'Membership bundle renewal order generated by the bundle owner from the member portal (bundle ID: %d).',
+        $this->post_id
+      ) );
+    }
+
+    // Late fee applies only in grace period; added once, also to a reused order that was
+    // generated before the bundle crossed from the renewal window into grace.
+    if ( $callout['type'] === self::CALLOUT_GRACE_PERIOD && $callout['late_fee_product_id'] > 0 ) {
+      $this->maybe_add_late_fee_item( $order, (int) $callout['late_fee_product_id'] );
+    }
+
+    return $order;
+  }
+
+  /**
+   * Add the config's late fee product to a renewal order, unless it is already on it.
+   *
+   * @param \WC_Order $order
+   * @param int       $product_id
+   * @return void
+   */
+  private function maybe_add_late_fee_item( \WC_Order $order, int $product_id ): void {
+    foreach ( $order->get_items() as $item ) {
+      if ( (int) $item->get_product_id() === $product_id || (int) $item->get_variation_id() === $product_id ) {
+        return;
+      }
+    }
+
+    $product = wc_get_product( $product_id );
+    if ( ! $product ) {
+      Utilities::wc_log_mship_error( [ 'Membership_Bundle: late fee product not found', [
+        'bundle_post_id' => $this->post_id,
+        'product_id'     => $product_id,
+      ] ] );
+      return;
+    }
+
+    $order->add_product( $product, 1 );
+    $order->calculate_totals();
+    $order->add_order_note( sprintf( 'Grace period late fee added to bundle renewal order (product ID: %d).', $product_id ) );
+    $order->save();
+  }
+
+  // Member-facing access.
+
+  /**
+   * Whether the current logged-in user is this bundle's owner (billing contact).
+   *
+   * Renewal is owner-only: the renewal order belongs to the subscription customer, and
+   * WooCommerce only lets that customer pay it.
+   *
+   * @return bool
+   */
+  public function is_current_user_owner(): bool {
+    $owner_id = $this->get_owner_id();
+    return $owner_id && is_user_logged_in() && (int) $owner_id === get_current_user_id();
+  }
+
+  /**
+   * Check whether the current user may manage a bundle from the member portal.
+   *
+   * Allows any logged-in member who holds the bundle_manager role (BUNDLE_MANAGER_ROLE)
+   * scoped to the bundle's organisation in MDP — e.g. an org delegate who did not personally
+   * purchase the bundle. Person-to-org connections play no part: a bundle manager needs no
+   * relationship to the org. MDP is queried live rather than trusting locally cached data. Shared by the member-scoped REST
+   * routes (Membership_Bundle_WP_REST_Controller::permissions_check_bundle_org_member()), the
+   * detail template, and the renewal order handler, so every entry point applies the same rule.
+   *
+   * @param int $bundle_post_id
+   * @return true|\WP_Error WP_Error data carries the HTTP status to return.
+   */
+  public static function check_current_user_access( int $bundle_post_id ) {
+    if ( ! is_user_logged_in() ) {
+      return new \WP_Error( 'not_logged_in', 'Authentication required.', [ 'status' => 401 ] );
+    }
+
+    $cache_key = get_current_user_id() . ':' . $bundle_post_id;
+    if ( isset( self::$access_cache[ $cache_key ] ) ) {
+      return self::$access_cache[ $cache_key ];
+    }
+
+    $result = self::resolve_current_user_access( $bundle_post_id );
+
+    self::$access_cache[ $cache_key ] = $result;
+
+    return $result;
+  }
+
+  /**
+   * Uncached body of check_current_user_access().
+   *
+   * @param int $bundle_post_id
+   * @return true|\WP_Error
+   */
+  private static function resolve_current_user_access( int $bundle_post_id ) {
+    $bundle = new self( $bundle_post_id );
+
+    // Reject unknown/wrong-CPT IDs here rather than letting a handler's own
+    // 404 fire after the request has already been treated as authorized.
+    if ( ! $bundle->post_id ) {
+      return new \WP_Error( 'not_found', 'Membership bundle not found.', [ 'status' => 404 ] );
+    }
+
+    $org_uuid = $bundle->get_org_uuid();
+
+    if ( ! $org_uuid ) {
+      // A bundle with no linked org has no member to authorize against.
+      return new \WP_Error( 'forbidden', 'You do not have access to this membership bundle.', [ 'status' => 403 ] );
+    }
+
+    $person_uuid = function_exists( 'wicket_current_person_uuid' ) ? wicket_current_person_uuid() : '';
+    if ( empty( $person_uuid ) ) {
+      return new \WP_Error( 'no_person', 'Unable to resolve current member.', [ 'status' => 403 ] );
+    }
+
+    if ( ! self::person_has_org_role( $person_uuid, $org_uuid, self::get_bundle_manager_role() ) ) {
+      return new \WP_Error( 'forbidden', 'You do not have access to this membership bundle.', [ 'status' => 403 ] );
+    }
+
+    return true;
+  }
+
+  /**
+   * Name of the MDP role that grants member-portal bundle management.
+   *
+   * @return string
+   */
+  public static function get_bundle_manager_role(): string {
+    /**
+     * Filter the MDP role name that grants member-portal management of a bundle.
+     *
+     * @param string $role_name Default 'bundle_manager'.
+     */
+    return (string) apply_filters( 'wicket_mship_bundle_manager_role', self::BUNDLE_MANAGER_ROLE );
+  }
+
+  /**
+   * Whether a person holds a role scoped to a given organisation in MDP.
+   *
+   * Requests the person with ?include=roles explicitly: the SDK's people->fetch() sends a
+   * bare GET people/{uuid}, whose included set does not reliably contain roles. A role is
+   * org-scoped through its `resource` relationship (the shape wicket_assign_role() writes),
+   * with `organization` as a fallback. Role names are matched case-sensitively, as MDP stores
+   * them. Any API failure denies access.
+   *
+   * @param string $person_uuid
+   * @param string $org_uuid
+   * @param string $role_name
+   * @return bool
+   */
+  public static function person_has_org_role( string $person_uuid, string $org_uuid, string $role_name ): bool {
+    if ( $person_uuid === '' || $org_uuid === '' || $role_name === '' || ! function_exists( 'wicket_api_client' ) ) {
+      return false;
+    }
+
+    try {
+      $response = wicket_api_client()->get( 'people/' . rawurlencode( $person_uuid ) . '?include=roles' );
+    } catch ( \Throwable $e ) {
+      Wicket()->log()->error( 'Membership_Bundle: person role lookup failed', [
+        'source'      => 'wicket-memberships',
+        'person_uuid' => $person_uuid,
+        'error'       => $e->getMessage(),
+      ] );
+      return false;
+    }
+
+    foreach ( (array) ( $response['included'] ?? [] ) as $item ) {
+      if ( ( $item['type'] ?? '' ) !== 'roles' || ( $item['attributes']['name'] ?? '' ) !== $role_name ) {
+        continue;
+      }
+
+      $resource_id = (string) (
+        $item['relationships']['resource']['data']['id']
+        ?? $item['relationships']['organization']['data']['id']
+        ?? ''
+      );
+
+      if ( $resource_id === $org_uuid ) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /**

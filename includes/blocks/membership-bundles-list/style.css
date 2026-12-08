@@ -1,0 +1,1399 @@
+/**
+ * Styles for wicket-memberships/membership-bundles-list.
+ *
+ * Registered via block.json's "style" key — WordPress auto-enqueues this
+ * only on pages where the block is actually rendered (front end and editor),
+ * so no manual wp_enqueue_style() call is needed anywhere.
+ *
+ * Uses the Wicket theme's design-token custom properties (--text-content,
+ * --state-success, --space-200, etc.) wherever one exists for the value
+ * needed. Every var() carries a literal fallback so the block still looks
+ * reasonable on a non-Wicket theme where those custom properties are never
+ * defined.
+ */
+
+/* Loading skeleton
+   ------------------------------------------------------------------------
+ */
+
+@keyframes wicket-mship-shimmer {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0 50%;
+  }
+}
+
+.wicket-mship-skeleton-bar {
+  height: 32px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #d4d8dd 0%, #e7eaee 50%, #d4d8dd 100%);
+  background-size: 200% 100%;
+  animation: wicket-mship-shimmer 1.4s ease-in-out infinite;
+}
+
+.wicket-mship-skeleton-stack {
+  display: grid;
+  gap: var(--space-150, 0.75rem);
+}
+
+.wicket-mship-skeleton-row {
+  display: grid;
+  gap: var(--space-150, 0.75rem);
+  grid-template-columns: 1fr;
+}
+
+@media screen and (max-width: 700px) {
+  .wicket-mship-skeleton-row {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+.wicket-mship-bundle-list {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: var(--space-400, 2rem) var(--space-200, 1rem);
+  font-family: inherit;
+}
+
+.wicket-mship-bundle-list__title {
+  font-size: var(--heading-xl-font-size, 2rem);
+  font-weight: 800;
+  line-height: 1.15;
+  margin: 0 0 var(--space-150, 0.75rem);
+}
+
+.wicket-mship-bundle-list__subtitle {
+  max-width: 640px;
+  color: var(--text-content-secondary, #4b5563);
+  line-height: var(--line-height-normal, 1.5);
+  margin: 0 0 var(--space-300, 1.5rem);
+}
+
+.wicket-mship-bundle-list__divider {
+  border: none;
+  border-top: 1px solid var(--border-light, #e5e7eb);
+  margin: 0 0 var(--space-300, 1.5rem);
+}
+
+.wicket-mship-bundle-list__count {
+  font-size: var(--heading-sm-font-size, 1.25rem);
+  font-weight: 700;
+  margin: 0 0 var(--space-200, 1rem);
+}
+
+.wicket-mship-bundle-list__cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-200, 1rem);
+}
+
+.wicket-mship-bundle-list__empty,
+.wicket-mship-bundle-list__loading {
+  color: var(--text-content-secondary, #4b5563);
+  padding: var(--space-200, 1rem) 0;
+}
+
+.wicket-mship-bundle-list__error {
+  color: var(--state-error, #991b1b);
+  background: var(--state-error-light, #fef2f2);
+  border: 1px solid var(--state-error-light, #fecaca);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-150, 0.75rem) var(--space-200, 1rem);
+}
+
+/* Bundle card
+   ------------------------------------------------------------------------ */
+
+.wicket-mship-bundle-card {
+  border: 1px solid var(--border-light, #e5e7eb);
+  border-radius: var(--card-accent-corner-radius, 0.75rem);
+  padding: var(--space-250, 1.25rem) var(--space-300, 1.5rem);
+}
+
+.wicket-mship-bundle-card__title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-400, 2rem);
+  margin-bottom: var(--space-100, 0.4rem);
+}
+
+.wicket-mship-bundle-card__title {
+  font-size: var(--heading-xs-font-size, 1.05rem);
+  font-weight: 700;
+  margin: 0;
+}
+
+/* "Requires attention" badge — shown next to the card title when the bundle
+   has a renewal callout (early_renewal or grace_period; see
+   attentionBadgeLabel() in list.php and
+   Membership_Bundle_Block_Controller::get_bundles_requiring_attention_count(),
+   which counts the same bundles). Modifier = the row's renewal_callout. */
+.wicket-mship-bundle-card__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-100, 0.3rem);
+  border-radius: var(--tag-corner-radius, 0px);
+  border-width: 1px;
+  border-color: white;
+  font-size: var(--label-xs-font-size, 0.75rem);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.wicket-mship-bundle-card__badge--early_renewal {
+  background: var(--state-warning-light, #FFECB5);
+  border-color: var(--state-warning, #d97706);
+}
+
+.wicket-mship-bundle-card__badge--grace_period {
+  background: var(--state-error-light, #F5C2C7);
+  border-color: var(--state-error, #DC3545);
+}
+
+.wicket-mship-bundle-card__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-100, 0.4rem);
+  color: var(--text-content-secondary, #4b5563);
+  font-size: var(--body-sm-font-size, 0.9rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-bundle-card__status-dot {
+  width: var(--space-100, 0.5rem);
+  height: var(--space-100, 0.5rem);
+  flex-shrink: 0;
+  border-radius: 50%;
+}
+
+.wicket-mship-bundle-card__status-dot--active {
+  background: var(--state-success, #16a34a);
+}
+
+.wicket-mship-bundle-card__status-dot--pending,
+.wicket-mship-bundle-card__status-dot--delayed,
+.wicket-mship-bundle-card__status-dot--early_renewal {
+  background: var(--state-warning, #d97706);
+}
+
+.wicket-mship-bundle-card__status-dot--grace_period,
+.wicket-mship-bundle-card__status-dot--expired,
+.wicket-mship-bundle-card__status-dot--cancelled {
+  background: var(--state-error, #dc2626);
+}
+
+.wicket-mship-bundle-card__fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1000, 1.5rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-bundle-card__field-label {
+  font-size: var(--label-sm-font-size, 0.9rem);
+  font-weight: 700;
+  margin: 0 0 var(--space-25, 0.15rem);
+}
+
+.wicket-mship-bundle-card__field-value {
+  font-size: var(--body-sm-font-size, 0.9rem);
+  color: var(--text-content, #111827);
+  margin: 0;
+}
+
+.wicket-mship-bundle-card__manage-link {
+  font-size: var(--body-sm-font-size, 0.9rem);
+  font-weight: 600;
+  color: var(--interactive, #2563eb);
+  text-decoration: underline;
+}
+
+/* Pagination
+   ------------------------------------------------------------------------ */
+
+.wicket-mship-bundle-list__pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-200, 1rem);
+  margin-top: var(--space-300, 1.5rem);
+}
+
+.wicket-mship-bundle-list__page-btn {
+  font-size: var(--body-sm-font-size, 0.9rem);
+  font-weight: 600;
+  color: var(--interactive, #2563eb);
+  background: none;
+  border: 1px solid var(--border-light, #e5e7eb);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-100, 0.4rem) var(--space-200, 1rem);
+  cursor: pointer;
+}
+
+.wicket-mship-bundle-list__page-btn:disabled {
+  color: var(--text-disabled, #9ca3af);
+  border-color: var(--border-disabled, #e5e7eb);
+  cursor: not-allowed;
+}
+
+.wicket-mship-bundle-list__page-status {
+  font-size: var(--body-sm-font-size, 0.9rem);
+  color: var(--text-content-secondary, #4b5563);
+}
+
+/* Bundle detail (Manage) screen
+   ------------------------------------------------------------------------
+   Rendered by the same block as the list above (see render.php), but as a
+   separate template (detail.php) with its own markup — so this gets its
+   own .wicket-mship-bundle-detail prefix rather than sharing the
+   .wicket-mship-bundle-list__* / .wicket-mship-bundle-card__* classes
+   above, even though several rules (loading/empty/error text, status
+   dots, pagination) intentionally mirror them visually. */
+
+.wicket-mship-bundle-detail {
+  max-width: 1075px;
+  margin: 0 auto;
+  padding: var(--space-400, 2rem) var(--space-200, 1rem);
+  font-family: inherit;
+}
+
+.wicket-mship-bundle-detail__back {
+  display: inline-block;
+  font-size: var(--body-sm-font-size, 0.9rem);
+  font-weight: 600;
+  color: var(--interactive, #2563eb);
+  text-decoration: underline;
+  margin-bottom: var(--space-300, 1.5rem);
+}
+
+.wicket-mship-bundle-detail__title {
+  font-size: var(--heading-xl-font-size, 2rem);
+  font-weight: 800;
+  line-height: 1.15;
+  margin: 0 0 var(--space-150, 0.75rem);
+}
+
+.wicket-mship-bundle-detail__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-100, 0.4rem);
+  color: var(--text-content-secondary, #4b5563);
+  font-size: var(--body-sm-font-size, 0.9rem);
+  margin-bottom: var(--space-300, 1.5rem);
+}
+
+.wicket-mship-bundle-detail__status-dot {
+  width: var(--space-100, 0.5rem);
+  height: var(--space-100, 0.5rem);
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.wicket-mship-bundle-detail__status-dot--active {
+  background: var(--state-success, #16a34a);
+}
+
+.wicket-mship-bundle-detail__status-dot--pending,
+.wicket-mship-bundle-detail__status-dot--delayed,
+.wicket-mship-bundle-detail__status-dot--early_renewal {
+  background: var(--state-warning, #d97706);
+}
+
+.wicket-mship-bundle-detail__status-dot--grace_period,
+.wicket-mship-bundle-detail__status-dot--expired,
+.wicket-mship-bundle-detail__status-dot--cancelled {
+  background: var(--state-error, #dc2626);
+}
+
+.wicket-mship-bundle-detail__fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-300, 1.5rem);
+  background: var(--bg-accent-light, #dde6fc);
+  border-radius: var(--card-accent-corner-radius, 0.85rem);
+  padding: var(--space-200, 1.1rem) var(--space-300, 1.5rem);
+  margin-bottom: var(--space-1000, 5.5rem);
+}
+
+.wicket-mship-bundle-detail__field {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.wicket-mship-bundle-detail__field-label {
+  font-size: var(--body-sm-font-size, 0.85rem);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-content-secondary, #5b6584);
+  margin: 0 0 var(--space-100, 0.35rem);
+}
+
+.wicket-mship-bundle-detail__field-value {
+  font-size: var(--body-md-font-size, 1rem);
+  font-weight: 700;
+  color: var(--text-content, #111827);
+  margin: 0;
+}
+
+.wicket-mship-bundle-detail__divider {
+  border: none;
+  border-top: 1px solid var(--border-light, #e5e7eb);
+  margin: 0 0 var(--space-300, 1.5rem);
+}
+
+.wicket-mship-bundle-detail__section-title {
+  font-size: var(--heading-sm-font-size, 1.25rem);
+  font-weight: 700;
+  margin: 0 0 var(--space-200, 1rem);
+}
+
+.wicket-mship-bundle-detail__loading,
+.wicket-mship-bundle-detail__empty {
+  color: var(--text-content-secondary, #4b5563);
+  padding: var(--space-200, 1rem) 0;
+}
+
+.wicket-mship-bundle-detail__error {
+  color: var(--state-error, #991b1b);
+  background: var(--state-error-light, #fef2f2);
+  border: 1px solid var(--state-error-light, #fecaca);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-150, 0.75rem) var(--space-200, 1rem);
+}
+
+/* Tier summary */
+
+.wicket-mship-bundle-detail__tier-summary {
+  margin-bottom: var(--space-1000, 5.5rem);
+}
+
+.wicket-mship-bundle-detail__tier-summary-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-150, 0.75rem);
+  margin-bottom: var(--space-150, 0.75rem);
+}
+
+.wicket-mship-bundle-detail__tier-summary-heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-150, 0.75rem);
+}
+
+.wicket-mship-bundle-detail__tier-summary-title {
+  font-size: var(--label-sm-font-size, 0.8rem);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-content, #111827);
+}
+
+.wicket-mship-bundle-detail__tier-summary-count {
+  font-size: var(--body-sm-font-size, 0.9rem);
+  color: var(--text-content-secondary, #6b7280);
+}
+
+.wicket-mship-bundle-detail__tier-summary-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-75, 0.4rem);
+  font-size: var(--body-sm-font-size, 0.9rem);
+  font-weight: 600;
+  color: var(--interactive, #2563eb);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.wicket-mship-bundle-detail__tier-summary-chevron {
+  transition: transform 0.15s ease;
+}
+
+.wicket-mship-bundle-detail__tier-summary-chevron--open {
+  transform: rotate(180deg);
+}
+
+.wicket-mship-bundle-detail__tier-summary-divider {
+  border: none;
+  border-top: 1px solid var(--border-light, #e5e7eb);
+  margin: 0 0 var(--space-200, 1rem);
+}
+
+.wicket-mship-bundle-detail__tier-grid {
+  columns: 3 200px;
+  column-gap: var(--space-300, 1.5rem);
+}
+
+.wicket-mship-bundle-detail__tier-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-200, 1rem);
+  font-size: var(--body-sm-font-size, 0.9rem);
+  padding: var(--space-100, 0.55rem) 0;
+  border-bottom: 1px solid var(--border-light, #e5e7eb);
+  break-inside: avoid;
+}
+
+.wicket-mship-bundle-detail__tier-name {
+  color: var(--text-content, #111827);
+}
+
+.wicket-mship-bundle-detail__tier-count {
+  font-weight: 700;
+  color: var(--text-content, #111827);
+  flex-shrink: 0;
+}
+
+/* Members table */
+
+.wicket-mship-bundle-detail__members-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-150, 0.75rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-bundle-detail__members-search {
+  flex: 1 1 260px;
+  min-width: 200px;
+}
+
+.wicket-mship-bundle-detail__members-search input[type="search"] {
+  width: 100%;
+  border: 1px solid var(--border-light, #d1d5db);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-100, 0.55rem) var(--space-150, 0.75rem);
+  font-size: var(--body-sm-font-size, 0.9rem);
+}
+
+.wicket-mship-bundle-detail__members-tier-filter {
+  flex: 0 1 200px;
+  min-width: 160px;
+  border: 1px solid var(--border-light, #d1d5db);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-100, 0.55rem) var(--space-150, 0.75rem);
+  font-size: var(--body-sm-font-size, 0.9rem);
+  background: var(--surface, #fff);
+}
+
+.wicket-mship-bundle-detail__members-table-wrap {
+  overflow-x: auto;
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-bundle-detail__members-table-wrap::-webkit-scrollbar {
+  height: 6px;
+}
+
+.wicket-mship-bundle-detail__members-table-wrap::-webkit-scrollbar-track {
+  background: var(--border-light, #e5e7eb);
+  border-radius: 3px;
+}
+
+.wicket-mship-bundle-detail__members-table-wrap::-webkit-scrollbar-thumb {
+  background: var(--text-disabled, #9ca3af);
+  border-radius: 3px;
+}
+
+.wicket-mship-bundle-detail__members-table {
+  width: 100%;
+  min-width: 740px;
+  border-collapse: collapse;
+  font-size: var(--body-sm-font-size, 0.9rem);
+}
+
+.wicket-mship-bundle-detail__members-table th,
+.wicket-mship-bundle-detail__members-table td {
+  text-align: left;
+  padding: var(--space-150, 0.75rem) var(--space-200, 1rem);
+}
+
+.wicket-mship-bundle-detail__members-table thead tr {
+  border-bottom: 2px solid var(--border-dark, #1e3a8a);
+}
+
+.wicket-mship-bundle-detail__members-table tbody tr {
+  border-bottom: 1px solid var(--border-light, #e5e7eb);
+}
+
+.wicket-mship-bundle-detail__members-table th {
+  font-size: var(--label-xs-font-size, 0.75rem);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-content, #111827);
+  white-space: nowrap;
+}
+
+.wicket-mship-bundle-detail__sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-50, 0.3rem);
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.wicket-mship-bundle-detail__sort-icon {
+  color: var(--text-content-secondary, #9ca3af);
+  font-size: 0.8em;
+}
+
+/* Layout-only — color/weight/cursor come from the get_component('button',
+   ['variant' => 'ghost', ...]) markup; this just tints it to read as
+   destructive, matching the design's red "Remove" action. */
+.wicket-mship-bundle-detail__remove-btn {
+  color: var(--state-error, #dc2626) !important;
+}
+
+.wicket-mship-bundle-detail__remove-btn:hover {
+  background: var(--state-error, #dc2626) !important;
+  color: white !important;
+}
+
+.wicket-mship-bundle-detail__remove-btn:focus {
+  color: white !important;
+}
+
+/* Left accent border grouping consecutive rows for the same person — see
+   isGroupedMemberRow() in the template's <script>. Applied to the first cell
+   rather than the <tr> itself since <tr> border-left support is inconsistent
+   with border-collapse across browsers. */
+.wicket-mship-bundle-detail__member-row--grouped td:first-child {
+  box-shadow: inset 3px 0 0 0 var(--interactive, #2563eb);
+}
+
+/* Pagination */
+
+.wicket-mship-bundle-detail__pagination-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-200, 1rem);
+  margin-top: var(--space-300, 1.5rem);
+}
+
+.wicket-mship-bundle-detail__pagination {
+  display: flex;
+  align-items: center;
+  gap: var(--space-100, 0.5rem);
+}
+
+.wicket-mship-bundle-detail__pagination button.wicket-mship-bundle-detail__page-num--active {
+  background: var(--interactive, #2563eb) !important;
+  border-color: var(--interactive, #2563eb) !important;
+  color: var(--text-content-reversed, #ffffff) !important;
+}
+
+.wicket-mship-bundle-detail__page-status {
+  font-size: var(--body-sm-font-size, 0.9rem);
+  color: var(--text-content-secondary, #4b5563);
+  margin: 0;
+}
+
+.wicket-mship-bundle-detail__title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-200, 1rem);
+  flex-wrap: wrap;
+}
+
+/* Add Member modal
+   ------------------------------------------------------------------------
+   Three-step (search → results → review/confirm) modal opened from the
+   bundle-detail title row. See templates/account-membership-bundles/
+   add-member-modal.php for the Alpine component. */
+
+.wicket-mship-add-member-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-200, 1rem);
+}
+
+.wicket-mship-add-member-modal[x-cloak] {
+  display: none !important;
+}
+
+.wicket-mship-add-member-modal__overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.55);
+}
+
+.wicket-mship-add-member-modal__panel {
+  position: relative;
+  background: white;
+  border-radius: var(--card-accent-corner-radius, 0.85rem);
+  width: 100%;
+  max-width: 640px;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: var(--space-300, 1.5rem);
+  box-shadow: 0 20px 40px rgba(17, 24, 39, 0.25);
+}
+
+.wicket-mship-add-member-modal__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-200, 1rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-add-member-modal__title {
+  font-size: var(--heading-sm-font-size, 1.25rem);
+  font-weight: 700;
+  margin: 0;
+}
+
+.wicket-mship-add-member-modal__description {
+  color: var(--text-content-secondary, #4b5563);
+  line-height: var(--line-height-normal, 1.5);
+  margin: 0 0 var(--space-200, 1rem);
+}
+
+.wicket-mship-add-member-modal__label {
+  display: block;
+  font-size: var(--label-sm-font-size, 0.85rem);
+  font-weight: 700;
+  margin-bottom: var(--space-100, 0.5rem);
+}
+
+.wicket-mship-add-member-modal__search-row {
+  display: flex;
+  gap: var(--space-150, 0.75rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-add-member-modal__search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 1px solid var(--border-light, #d1d5db);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-100, 0.55rem) var(--space-150, 0.75rem);
+  font-size: var(--body-sm-font-size, 0.9rem);
+}
+
+.wicket-mship-add-member-modal__error {
+  color: var(--state-error, #991b1b);
+  background: var(--state-error-light, #fef2f2);
+  border: 1px solid var(--state-error-light, #fecaca);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-150, 0.75rem) var(--space-200, 1rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-add-member-modal__empty {
+  color: var(--text-content-secondary, #4b5563);
+  padding: var(--space-200, 1rem) 0;
+}
+
+.wicket-mship-add-member-modal__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-150, 0.75rem);
+  margin-top: var(--space-300, 1.5rem);
+  padding-top: var(--space-200, 1rem);
+  border-top: 1px solid var(--border-light, #e5e7eb);
+}
+
+.wicket-mship-add-member-modal__footer--split {
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.wicket-mship-add-member-modal__footer-actions {
+  display: flex;
+  gap: var(--space-150, 0.75rem);
+}
+
+.wicket-mship-add-member-modal__selected-count {
+  font-size: var(--body-sm-font-size, 0.9rem);
+  color: var(--text-content-secondary, #4b5563);
+}
+
+/* Results step — person rows / selected person card */
+
+/* Layout-only — appearance (color, weight, cursor) comes from the
+   get_component('button', ['variant' => 'ghost', ...]) markup itself. */
+.wicket-mship-add-member-modal__back-link {
+  margin-bottom: var(--space-150, 0.75rem);
+}
+
+.wicket-mship-add-member-modal__results-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-100, 0.5rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-add-member-modal__result-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-150, 0.75rem);
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 1px solid var(--border-light, #e5e7eb);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-150, 0.75rem);
+  cursor: pointer;
+}
+
+.wicket-mship-add-member-modal__result-row:hover {
+  border-color: var(--interactive, #2563eb);
+}
+
+/* Person with zero eligible tiers for this bundle — still listed so the
+   member can see the search found them, but muted and not clickable. */
+.wicket-mship-add-member-modal__result-row--ineligible {
+  cursor: not-allowed;
+  background: var(--bg-neutral-lightest, #f9fafb);
+}
+
+.wicket-mship-add-member-modal__result-row--ineligible:hover {
+  border-color: var(--border-light, #e5e7eb);
+}
+
+.wicket-mship-add-member-modal__result-row--ineligible .wicket-mship-add-member-modal__result-avatar,
+.wicket-mship-add-member-modal__result-row--ineligible .wicket-mship-add-member-modal__result-name,
+.wicket-mship-add-member-modal__result-row--ineligible .wicket-mship-add-member-modal__result-email,
+.wicket-mship-add-member-modal__result-row--ineligible .wicket-mship-add-member-modal__result-extra {
+  opacity: 0.65;
+}
+
+/* Pushed to the right edge of the row, after the name/email column. */
+.wicket-mship-add-member-modal__result-badge {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.wicket-mship-add-member-modal__result-reason {
+  font-size: var(--body-sm-font-size, 0.85rem);
+  color: var(--state-error, #dc2626);
+}
+
+.wicket-mship-add-member-modal__results-summary {
+  font-size: var(--body-sm-font-size, 0.9rem);
+  color: var(--text-content-secondary, #4b5563);
+  margin: 0 0 var(--space-100, 0.5rem);
+}
+
+.wicket-mship-add-member-modal__person-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-150, 0.75rem);
+  background: var(--bg-accent-light, #dde6fc);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-150, 0.75rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-add-member-modal__result-avatar {
+  width: 2.25rem;
+  height: 2.25rem;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--border-light, #d1d5db);
+  overflow: hidden;
+}
+
+.wicket-mship-add-member-modal__result-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.wicket-mship-add-member-modal__result-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-25, 0.15rem);
+  min-width: 0;
+}
+
+.wicket-mship-add-member-modal__result-name {
+  font-weight: 700;
+  color: var(--text-content, #111827);
+}
+
+.wicket-mship-add-member-modal__result-email {
+  font-size: var(--body-sm-font-size, 0.85rem);
+  color: var(--text-content-secondary, #6b7280);
+}
+
+.wicket-mship-add-member-modal__result-extra {
+  font-size: var(--body-sm-font-size, 0.85rem);
+  color: var(--text-content-secondary, #6b7280);
+}
+
+/* Results step — tier checkboxes */
+
+.wicket-mship-add-member-modal__tier-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-150, 0.75rem);
+}
+
+.wicket-mship-add-member-modal__tier-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-150, 0.75rem);
+  border: 1px solid var(--border-light, #e5e7eb);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-150, 0.75rem);
+}
+
+.wicket-mship-add-member-modal__tier-row--muted {
+  background: var(--bg-neutral-lightest, #f9fafb);
+}
+
+/* Disclosure for 'in_bundle'/'not_eligible' tiers — collapsed by default. */
+.wicket-mship-add-member-modal__other-tiers-toggle {
+  display: inline-block;
+  margin-top: var(--space-150, 0.75rem);
+  padding: 0;
+  background: none;
+  border: 0;
+  font-size: var(--body-sm-font-size, 0.9rem);
+  font-weight: 600;
+  color: var(--interactive, #2563eb);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.wicket-mship-add-member-modal__tier-checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-100, 0.5rem);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* 'In Bundle' (checked+locked) and 'Not Eligible' (unchecked+locked) rows
+   both render through this modifier — the checked/unchecked state itself
+   already communicates which one it is. */
+.wicket-mship-add-member-modal__tier-checkbox-label--disabled {
+  cursor: not-allowed;
+  color: var(--text-content-secondary, #6b7280);
+}
+
+.wicket-mship-add-member-modal__tier-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-100, 0.5rem);
+}
+
+.wicket-mship-add-member-modal__tier-dates {
+  font-size: var(--body-sm-font-size, 0.85rem);
+  color: var(--text-content-secondary, #6b7280);
+  white-space: nowrap;
+}
+
+.wicket-mship-add-member-modal__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-25, 0.15rem) var(--space-100, 0.55rem);
+  border-radius: var(--border-radius-200, 999px);
+  font-size: var(--label-xs-font-size, 0.75rem);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Eligibility badges */
+
+.wicket-mship-add-member-modal__badge--eligible {
+  background: var(--bg-accent-light, #dde6fc);
+  color: var(--interactive-dark, #1e3a8a);
+}
+
+.wicket-mship-add-member-modal__badge--in-bundle {
+  background: var(--bg-neutral-light, #e5e7eb);
+  color: var(--text-content-secondary, #4b5563);
+}
+
+.wicket-mship-add-member-modal__badge--not-eligible {
+  background: color-mix(in srgb, var(--state-error, #dc2626) 15%, white);
+  color: var(--state-error, #dc2626);
+}
+
+/* Membership status badges — 'active' is the common case; every other
+   status (pending, delayed, grace_period, expired, cancelled) shares the
+   same warning/neutral treatment as the bundle status dot elsewhere in this
+   file (see .wicket-mship-bundle-detail__status-dot--*). */
+
+.wicket-mship-add-member-modal__badge--status-active {
+  background: color-mix(in srgb, var(--state-success, #16a34a) 15%, white);
+  color: var(--state-success, #16a34a);
+}
+
+.wicket-mship-add-member-modal__badge--status-pending,
+.wicket-mship-add-member-modal__badge--status-delayed,
+.wicket-mship-add-member-modal__badge--status-grace_period {
+  background: color-mix(in srgb, var(--state-warning, #d97706) 15%, white);
+  color: var(--state-warning, #d97706);
+}
+
+.wicket-mship-add-member-modal__badge--status-expired,
+.wicket-mship-add-member-modal__badge--status-cancelled {
+  background: color-mix(in srgb, var(--state-error, #dc2626) 15%, white);
+  color: var(--state-error, #dc2626);
+}
+
+.wicket-mship-add-member-modal__product-select {
+  border: 1px solid var(--border-light, #d1d5db);
+  border-radius: var(--border-radius-100, 0.4rem);
+  padding: var(--space-75, 0.4rem) var(--space-100, 0.5rem);
+  font-size: var(--body-sm-font-size, 0.85rem);
+}
+
+/* Review step */
+
+.wicket-mship-add-member-modal__review-table-wrap {
+  overflow-x: auto;
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-add-member-modal__review-table {
+  width: 100%;
+  min-width: 480px;
+  border-collapse: collapse;
+  font-size: var(--body-sm-font-size, 0.9rem);
+}
+
+.wicket-mship-add-member-modal__review-table th,
+.wicket-mship-add-member-modal__review-table td {
+  text-align: left;
+  padding: var(--space-150, 0.75rem) var(--space-150, 0.75rem);
+  vertical-align: top;
+}
+
+.wicket-mship-add-member-modal__review-table thead tr {
+  border-bottom: 2px solid var(--interactive-dark, #1e3a8a);
+}
+
+.wicket-mship-add-member-modal__review-table tbody tr {
+  border-bottom: 1px solid var(--border-light, #e5e7eb);
+}
+
+.wicket-mship-add-member-modal__review-table th {
+  font-size: var(--label-xs-font-size, 0.75rem);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.wicket-mship-add-member-modal__info-banner {
+  background: var(--bg-accent-light, #dde6fc);
+  border-radius: var(--alerts-corner-radius, 0);
+  border-left: var(--border-alert, 4px) solid var(--state-info-primary, #4AB2DE);
+  padding: var(--space-150, 0.75rem) var(--space-200, 1rem);
+  color: var(--text-content, #111827);
+  font-size: var(--body-sm-font-size, 0.9rem);
+}
+
+/* Remove Member modal
+   ------------------------------------------------------------------------
+   Single-step confirmation modal opened from the "Remove" button in the
+   members table. See templates/account-membership-bundles/
+   remove-member-modal.php for the Alpine component. Outer chrome (overlay,
+   panel) intentionally mirrors .wicket-mship-add-member-modal__* above, but
+   kept under its own prefix since the two modals are separate,
+   independently-opened Alpine components; header/body layout below is
+   otherwise its own design (summary card, text-link close, no footer
+   divider) per the approved mockup. */
+
+.wicket-mship-remove-member-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-200, 1rem);
+}
+
+.wicket-mship-remove-member-modal[x-cloak] {
+  display: none !important;
+}
+
+.wicket-mship-remove-member-modal__overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.55);
+}
+
+.wicket-mship-remove-member-modal__panel {
+  position: relative;
+  background: white;
+  border-radius: var(--card-accent-corner-radius, 0.85rem);
+  width: 100%;
+  max-width: 815px;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: var(--space-300, 1.5rem);
+  box-shadow: 0 20px 40px rgba(17, 24, 39, 0.25);
+}
+
+.wicket-mship-remove-member-modal__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-200, 1rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-remove-member-modal__title {
+  margin: 0;
+  padding-right: var(--space-200, 1rem);
+}
+
+.wicket-mship-remove-member-modal__close {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-50, 0.3rem);
+  flex-shrink: 0;
+  font-size: var(--body-sm-font-size, 0.9rem);
+  font-weight: 700;
+  color: var(--interactive, #2563eb);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.wicket-mship-remove-member-modal__summary-card {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-300, 1.5rem);
+  background: var(--bg-neutral-light, #f5f5f5);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-200, 1rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-remove-member-modal__summary-field {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.wicket-mship-remove-member-modal__summary-label {
+  font-size: var(--label-xs-font-size, 0.75rem);
+  color: var(--text-content-secondary, #6b7280);
+  margin: 0 0 var(--space-50, 0.3rem);
+}
+
+.wicket-mship-remove-member-modal__summary-value {
+  font-size: var(--body-sm-font-size, 0.9rem);
+  font-weight: 600;
+  color: var(--text-content, #111827);
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wicket-mship-remove-member-modal__description {
+  color: var(--text-content-secondary, #4b5563);
+  line-height: var(--line-height-normal, 1.5);
+  margin: 0;
+}
+
+.wicket-mship-remove-member-modal__error {
+  color: var(--state-error, #991b1b);
+  background: var(--state-error-light, #fef2f2);
+  border: 1px solid var(--state-error-light, #fecaca);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-150, 0.75rem) var(--space-200, 1rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-remove-member-modal__footer {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-150, 0.75rem);
+  margin-top: var(--space-300, 1.5rem);
+}
+
+/* Layout-only — color/background come from the get_component('button',
+   ['variant' => 'primary', ...]) markup; this overrides it to the design's
+   destructive red rather than the component's default primary color. */
+.wicket-mship-remove-member-modal__confirm-btn {
+  background: var(--state-error, #dc2626) !important;
+  border-color: var(--state-error, #dc2626) !important;
+}
+
+.wicket-mship-remove-member-modal__confirm-btn:hover {
+  background: white !important;
+}
+
+/* Renewal callout
+   ------------------------------------------------------------------------
+   Server-rendered callout at the top of the detail view — see
+   templates/account-membership-bundles/renewal-callout.php. Colors match
+   wicket-wp-account-centre's ac-callout block (.callout-renewal
+   .callout-early_renewal / .callout-grace_period) so bundle and individual
+   membership renewal prompts look the same, but are redefined here because
+   that block's stylesheet only loads on pages that contain it. */
+
+.wicket-mship-bundle-renewal-callout {
+  margin-bottom: var(--space-300, 1.5rem);
+}
+
+.wicket-mship-bundle-renewal-callout .component-card-call-out {
+  padding: var(--space-250, 1.25rem) var(--space-300, 1.5rem);
+  border-radius: var(--card-accent-corner-radius, 12px);
+}
+
+.wicket-mship-bundle-renewal-callout--early_renewal .component-card-call-out {
+  border: var(--border-call-out, 1px) solid var(--state-warning, #FFC107);
+  background-color: var(--state-warning-light, #FFECB5);
+}
+
+.wicket-mship-bundle-renewal-callout--grace_period .component-card-call-out {
+  border: var(--border-call-out, 1px) solid rgba(220, 53, 69, 1);
+  background-color: rgba(245, 194, 199, 1);
+}
+
+.wicket-mship-bundle-renewal-callout__title {
+  margin-bottom: var(--space-150, 0.75rem);
+}
+
+.wicket-mship-bundle-renewal-callout__content {
+  margin-bottom: var(--space-150, 0.75rem);
+}
+
+.wicket-mship-bundle-renewal-callout__content > :last-child {
+  margin-bottom: 0;
+}
+
+.wicket-mship-bundle-renewal-callout__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-100, 0.5rem);
+}
+
+.wicket-mship-bundle-detail__renewal-error {
+  color: var(--state-error, #991b1b);
+  background: var(--state-error-light, #fef2f2);
+  border: 1px solid var(--state-error-light, #fecaca);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-150, 0.75rem) var(--space-200, 1rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+.wicket-mship-bundle-detail__management-locked {
+  color: var(--text-content, #232a31);
+  background: var(--state-warning-light, #FFECB5);
+  border: 1px solid var(--state-warning, #FFC107);
+  border-radius: var(--border-radius-100, 0.5rem);
+  padding: var(--space-150, 0.75rem) var(--space-200, 1rem);
+  margin-bottom: var(--space-200, 1rem);
+}
+
+/* Renew modal
+   ------------------------------------------------------------------------
+   Confirmation modal opened from the renewal callout — see
+   templates/account-membership-bundles/renew-modal.php. Outer chrome
+   mirrors .wicket-mship-remove-member-modal__* above, under its own prefix
+   since it is a separate, independently-opened component. */
+
+.wicket-mship-renew-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-200, 1rem);
+}
+
+.wicket-mship-renew-modal[x-cloak] {
+  display: none !important;
+}
+
+.wicket-mship-renew-modal__overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.55);
+}
+
+.wicket-mship-renew-modal__panel {
+  position: relative;
+  background: white;
+  border-radius: var(--card-accent-corner-radius, 0.85rem);
+  width: 100%;
+  max-width: 815px;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: var(--space-300, 1.5rem) var(--space-400, 2rem);
+  box-shadow: 0 20px 40px rgba(17, 24, 39, 0.25);
+}
+
+.wicket-mship-renew-modal__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-200, 1rem);
+  margin-bottom: var(--space-300, 1.5rem);
+}
+
+.wicket-mship-renew-modal__title {
+  margin: 0;
+}
+
+.wicket-mship-renew-modal__close {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-50, 0.3rem);
+  flex-shrink: 0;
+  font-size: var(--body-sm-font-size, 0.9rem);
+  font-weight: 700;
+  color: var(--interactive, #2563eb);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.wicket-mship-renew-modal__summary-heading {
+  font-size: var(--body-sm-font-size, 0.9rem);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  margin: 0 0 var(--space-150, 0.75rem);
+}
+
+.wicket-mship-renew-modal__summary {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.wicket-mship-renew-modal__summary td {
+  padding: var(--space-150, 0.75rem) var(--space-50, 0.3rem);
+  border-top: 1px solid var(--border-light, #e5e7eb);
+  font-size: var(--body-sm-font-size, 0.9rem);
+}
+
+.wicket-mship-renew-modal__tier-count {
+  width: 40%;
+  font-weight: 700;
+}
+
+.wicket-mship-renew-modal__empty {
+  color: var(--text-content-secondary, #4b5563);
+  margin: 0;
+}
+
+.wicket-mship-renew-modal__footer {
+  display: flex;
+  gap: var(--space-150, 0.75rem);
+  margin-top: var(--space-300, 1.5rem);
+}
+
+@media (max-width: 600px) {
+  .wicket-mship-renew-modal__panel {
+    padding: var(--space-200, 1rem);
+  }
+
+  .wicket-mship-renew-modal__tier-count {
+    width: auto;
+    text-align: right;
+  }
+}
+
+/* Renewal callout debug notice (QA only, WICKET_MEMBERSHIPS_DEBUG_RENEW).
+   templates/account-membership-bundles/debug-notice.php. Mirrors ACC's
+   .acc-callout-debug-info. */
+.wicket-mship-bundle-debug-notice {
+  padding: 1rem;
+  margin: 0 0 1rem;
+  border: 2px solid #ccc;
+  border-radius: 5px;
+}
+
+.wicket-mship-bundle-debug-notice p {
+  font-size: 1rem;
+  margin: 0;
+}
+
+.wicket-mship-bundle-debug-notice p + p {
+  margin-top: 0.5rem;
+}
+
+.wicket-mship-bundle-debug-notice__active {
+  font-weight: 600;
+}
+
+.wicket-mship-bundle-debug-notice__code {
+  position: relative;
+  display: inline-block;
+  padding: 0 0.25rem;
+  background-color: #ccc;
+  font-size: 10pt;
+  cursor: pointer;
+  transition: background-color 0.25s ease;
+}
+
+.wicket-mship-bundle-debug-notice__code.is-copied {
+  background-color: #dff5e5;
+  animation: wicketMshipDebugCopyFlash 0.7s ease;
+}
+
+.wicket-mship-bundle-debug-notice__code.is-copied::after {
+  content: "Copied to clipboard";
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: #0a7d36;
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.wicket-mship-bundle-debug-notice__code.is-copied::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 1px);
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: #0a7d36;
+  pointer-events: none;
+  z-index: 20;
+}
+
+@keyframes wicketMshipDebugCopyFlash {
+  0% { box-shadow: 0 0 0 0 rgba(10, 125, 54, 0.5); }
+  100% { box-shadow: 0 0 0 8px rgba(10, 125, 54, 0); }
+}
