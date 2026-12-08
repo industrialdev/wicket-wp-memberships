@@ -121,6 +121,11 @@ class Settings {
     Settings_Fields::wicket_mship_hide_subscription_resubscribe();
   }
 
+  /** @see Settings_Fields::wicket_mship_hide_subscription_renew_now() */
+  public static function wicket_mship_hide_subscription_renew_now() {
+    Settings_Fields::wicket_mship_hide_subscription_renew_now();
+  }
+
   /** @see Settings_Fields::wicket_mship_assign_subscription() */
   public static function wicket_mship_assign_subscription() {
     Settings_Fields::wicket_mship_assign_subscription();
@@ -139,6 +144,11 @@ class Settings {
   /** @see Settings_Fields::wicket_mship_enable_bundles() */
   public static function wicket_mship_enable_bundles() {
     Settings_Fields::wicket_mship_enable_bundles();
+  }
+
+  /** @see Settings_Fields::wicket_mship_bundles_manage_page_id() */
+  public static function wicket_mship_bundles_manage_page_id() {
+    Settings_Fields::wicket_mship_bundles_manage_page_id();
   }
 
   /** @see Settings_Fields::wicket_mship_consolidate_renewal_line_items() */
@@ -320,7 +330,9 @@ class Settings {
     $newinput['wicket_mship_hide_subscription_cancel'] = trim( $input['wicket_mship_hide_subscription_cancel'] ?? '' );
     $newinput['wicket_mship_hide_subscription_reactivate'] = trim( $input['wicket_mship_hide_subscription_reactivate'] ?? '' );
     $newinput['wicket_mship_hide_subscription_resubscribe'] = trim( $input['wicket_mship_hide_subscription_resubscribe'] ?? '' );
+    $newinput['wicket_mship_hide_subscription_renew_now'] = trim( $input['wicket_mship_hide_subscription_renew_now'] ?? '' );
     $newinput['wicket_mship_enable_bundles'] = trim( $input['wicket_mship_enable_bundles'] ?? '' );
+    $newinput['wicket_mship_bundles_manage_page_id'] = isset( $input['wicket_mship_bundles_manage_page_id'] ) ? (int) $input['wicket_mship_bundles_manage_page_id'] : 0;
     // Always written ('' when unticked) so an explicit "off" is distinguishable from never saved.
     $newinput['wicket_mship_consolidate_renewal_line_items'] = ! empty( $input['wicket_mship_consolidate_renewal_line_items'] ) ? '1' : '';
     // Allowlisted WooCommerce API key IDs. absint then drop zeros so an empty submitted value can

@@ -34,6 +34,7 @@ class Settings_Fields {
           'wicket_mship_hide_subscription_cancel' => 'Hide Subscription Self-Serve Cancellation',
           'wicket_mship_hide_subscription_reactivate' => 'Hide Subscription Self-Serve Reactivation',
           'wicket_mship_hide_subscription_resubscribe' => 'Hide Subscription Self-Serve Resubscribe',
+          'wicket_mship_hide_subscription_renew_now' => 'Hide Subscription Self-Serve Renew Now',
         ] ],
         'mdp_connection' => [ 'Wicket MDP', null, [
           'wicket_mship_mdp_timezone'         => 'MDP Timezone',
@@ -56,6 +57,7 @@ class Settings_Fields {
       'membership_bundles' => [
         'membership_bundles_settings' => [ 'Membership Bundles', [ Settings_Page::class, 'section_membership_bundles_text' ], [
           'wicket_mship_enable_bundles'                 => 'Enable Membership Bundles',
+          'wicket_mship_bundles_manage_page_id'         => 'Manage Membership Bundles Page',
           'wicket_mship_consolidate_renewal_line_items' => 'Line Item Consolidation',
         ] ],
       ],
@@ -146,6 +148,58 @@ class Settings_Fields {
       'When enabled, the Membership Bundles list page and Bundle Configs menu appear in the admin.'
         . '<br><span style="color:#b32d2e;font-weight:bold;">Note:</span> Disabling this toggle <strong>only hides the admin pages</strong>. It does <strong>not</strong> cancel, delete, or disable any existing membership bundles, bundle configs, or their associated Action Scheduler jobs. All scheduled background processing for existing bundles will continue to run unaffected.'
     );
+  }
+
+  /**
+   * Renders a page-picker for the front-end "Manage Membership Bundles" page.
+   *
+   * Stores the selected page ID so front-end code (blocks/templates that need to link
+   * to the bundle management page) can resolve it via Helper::get_membership_bundles_manage_page_id()
+   * instead of hard-coding a page slug or ID.
+   *
+   * Built manually (rather than wp_dropdown_pages(), which only queries the core 'page'
+   * post type) because the "Manage Membership Bundles" experience is commonly embedded on
+   * an Account Centre page, which lives on the 'my-account' CPT registered by wicket-acc.
+   *
+   * @return void
+   */
+  public static function wicket_mship_bundles_manage_page_id() {
+    $options = get_option( 'wicket_membership_plugin_options' );
+    $selected_page_id = isset( $options['wicket_mship_bundles_manage_page_id'] ) ? (int) $options['wicket_mship_bundles_manage_page_id'] : 0;
+
+    // Include both regular WP Pages and Account Centre ('my-account') pages, since the
+    // bundle management block is typically embedded on an Account Centre page.
+    $post_types = [ 'page' => __( 'Pages', 'wicket-memberships' ) ];
+    if ( post_type_exists( 'my-account' ) ) {
+      $post_types['my-account'] = __( 'Account Centre Pages', 'wicket-memberships' );
+    }
+
+    echo "<select name='wicket_membership_plugin_options[wicket_mship_bundles_manage_page_id]' id='wicket_mship_bundles_manage_page_id'>";
+    echo '<option value="0">' . esc_html__( '— Select a page —', 'wicket-memberships' ) . '</option>';
+
+    foreach ( $post_types as $post_type => $group_label ) {
+      $pages = get_posts( [
+        'post_type'      => $post_type,
+        'post_status'    => 'publish',
+        'posts_per_page' => -1,
+        'orderby'        => 'title',
+        'order'          => 'ASC',
+      ] );
+
+      if ( empty( $pages ) ) {
+        continue;
+      }
+
+      echo '<optgroup label="' . esc_attr( $group_label ) . '">';
+      foreach ( $pages as $page ) {
+        echo '<option value="' . esc_attr( $page->ID ) . '" ' . selected( $selected_page_id, $page->ID, false ) . '>' . esc_html( $page->post_title ) . '</option>';
+      }
+      echo '</optgroup>';
+    }
+
+    echo '</select>';
+
+    echo '<p>Select the page where the "Manage Membership Bundles" front-end experience (bundle list / bundle detail block) is embedded. Includes both regular Pages and Account Centre pages. Used to build links to that page elsewhere in the plugin.</p>';
   }
 
   /**
@@ -243,6 +297,17 @@ class Settings_Fields {
    */
   public static function wicket_mship_hide_subscription_resubscribe() {
     self::render_checkbox( 'wicket_mship_hide_subscription_resubscribe', 'Hide the Resubscribe button on the member\'s View Subscription page', 'Members will not be able to restart an ended subscription from that page.' );
+  }
+
+  /**
+   * Render the hide subscription self-serve Renew now (early renewal) checkbox.
+   *
+   * @see Utilities::maybe_hide_subscription_actions()
+   *
+   * @return void
+   */
+  public static function wicket_mship_hide_subscription_renew_now() {
+    self::render_checkbox( 'wicket_mship_hide_subscription_renew_now', 'Hide the Renew now button on the member\'s View Subscription page', 'Members will not be able to renew a subscription early from that page. Admins can still create renewal orders in WooCommerce.' );
   }
 
   /**
