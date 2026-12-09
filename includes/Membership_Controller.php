@@ -784,9 +784,16 @@ function get_item_data ( $other_data, $cart_item ) {
               }
               // --- end switch trigger ---
 
+              // Form Flow renews through its form, so outside instalments within the term the subscription
+              // has nothing to charge automatically. Set it to manual whatever the override setting or the
+              // member's preference, so a stray next payment date can only raise an invoice.
+              if( 'form_flow' === $membership_tier->get_tier_renewal_type()
+                && ! Helper::is_instalment_subscription( $subscription, $membership_tier->get_membership_tier_post_id() ) ) {
+                $subscription->update_meta_data('_requires_manual_renewal', 'true');
+                $subscription->save();
               // Only override _requires_manual_renewal when the setting is enabled (default on).
               // Disabled to prevent this from stomping auto-renew on WCS renewal orders.
-              if($membership_tier->tier_data['renewal_type'] != 'subscription' && $_ENV['WICKET_MSHIP_AUTORENEW_OVERRIDE']) {
+              } else if($membership_tier->tier_data['renewal_type'] != 'subscription' && $_ENV['WICKET_MSHIP_AUTORENEW_OVERRIDE']) {
                 $autorenew_user_meta = get_user_meta($order->get_user_id(), 'subscription_autopay_enabled', true);
                 if($autorenew_user_meta == 'yes') {
                   $subscription->update_meta_data('_requires_manual_renewal', 'false');
@@ -911,9 +918,9 @@ function get_item_data ( $other_data, $cart_item ) {
                 delete_post_meta( $order_id, $old_post_meta );
               }
               delete_post_meta( $order_id, '_wicket_membership_'.$product_id );
-              $order_meta_id = add_post_meta( $order_id, '_wicket_membership_'.$product_id,  json_encode( $membership ), 1 );
+              $order_meta_id = Helper::add_json_meta( 'post', $order_id, '_wicket_membership_'.$product_id, $membership, true );
               delete_post_meta( $subscription_id, '_wicket_membership_'.$product_id );
-              $subscription_meta_id = add_post_meta( $subscription_id, '_wicket_membership_'.$product_id,  json_encode( $membership ), 1 );
+              $subscription_meta_id = Helper::add_json_meta( 'post', $subscription_id, '_wicket_membership_'.$product_id, $membership, true );
 
               $membership['order_meta_id'] = $order_meta_id;
               $membership['subscription_meta_id'] = $subscription_meta_id;
@@ -1022,12 +1029,12 @@ function get_item_data ( $other_data, $cart_item ) {
     $membership_array = $this->get_membership_array_from_user_meta_by_post_id( $membership_post_id, $user_id );
     if( ! empty( $membership_array ) ) {
       $updated_membership_array = array_merge($membership_array, $meta_array);
-      update_user_meta( $membership_array['user_id'], '_wicket_membership_'.$membership_post_id, json_encode( $updated_membership_array) );
+      Helper::update_json_meta( 'user', $membership_array['user_id'], '_wicket_membership_'.$membership_post_id, $updated_membership_array );
       if ( ! empty( $membership_array['membership_parent_order_id'] ) && ! empty( $membership_array['membership_product_id'] ) ) {
-        update_post_meta( $membership_array['membership_parent_order_id'], '_wicket_membership_'.$membership_array['membership_product_id'], json_encode( $updated_membership_array) );
+        Helper::update_json_meta( 'post', $membership_array['membership_parent_order_id'], '_wicket_membership_'.$membership_array['membership_product_id'], $updated_membership_array );
       }
       if ( ! empty( $membership_array['membership_subscription_id'] ) && ! empty( $membership_array['membership_product_id'] ) ) {
-        update_post_meta( $membership_array['membership_subscription_id'], '_wicket_membership_'.$membership_array['membership_product_id'], json_encode( $updated_membership_array) );
+        Helper::update_json_meta( 'post', $membership_array['membership_subscription_id'], '_wicket_membership_'.$membership_array['membership_product_id'], $updated_membership_array );
       }
       return true;
     }
@@ -1260,8 +1267,8 @@ function get_item_data ( $other_data, $cart_item ) {
       'offset'             => 0,
       'is_early_renewal'   => $is_early_renewal,
     ];
-    update_post_meta( $old_bundle_post_id,   'membership_renewal_processing', wp_json_encode( $processing_meta ) );
-    update_post_meta( $new_bundle->post_id,  'membership_renewal_processing', wp_json_encode( $processing_meta ) );
+    Helper::update_json_meta( 'post', $old_bundle_post_id, 'membership_renewal_processing', $processing_meta );
+    Helper::update_json_meta( 'post', $new_bundle->post_id, 'membership_renewal_processing', $processing_meta );
 
     // Early renewal: schedule deferred old-bundle cancellation at new term start date.
     // Same-day/grace renewal: cancel_old_bundle_after_renewal() (hooked to batch complete) handles it.
@@ -2525,7 +2532,7 @@ function get_item_data ( $other_data, $cart_item ) {
     $customer_meta = get_user_meta( $user_id, '_wicket_membership_'.$membership_post_id );
     if( empty( $customer_meta ) || empty( $customer_meta[0]['membership_post_id']) ) {
       $customer_meta_array = Helper::get_post_meta( $membership_post_id );
-      update_user_meta( $user_id, '_wicket_membership_'.$membership_post_id, json_encode( $customer_meta_array) );
+      Helper::update_json_meta( 'user', $user_id, '_wicket_membership_'.$membership_post_id, $customer_meta_array );
     }
     return $return;
   }
@@ -2671,7 +2678,7 @@ function get_item_data ( $other_data, $cart_item ) {
       $order_meta_array = json_decode( $order_meta[0] ?? '', true) ?? [];
       $order_meta_array['membership_post_id'] = $membership_post;
       $order_meta_array['membership_wicket_uuid'] = $membership_wicket_uuid;
-      update_post_meta( $membership['membership_parent_order_id'], '_wicket_membership_'.$membership['membership_product_id'], json_encode( $order_meta_array) );
+      Helper::update_json_meta( 'post', $membership['membership_parent_order_id'], '_wicket_membership_'.$membership['membership_product_id'], $order_meta_array );
       $customer_meta_array['membership_parent_order_id'] = $membership['membership_parent_order_id'];
     }
 
@@ -2680,7 +2687,7 @@ function get_item_data ( $other_data, $cart_item ) {
       $subscription_meta_array = json_decode( $subscription_meta[0] ?? '', true) ?? [];
       $subscription_meta_array['membership_post_id'] = $membership_post;
       $subscription_meta_array['membership_wicket_uuid'] = $membership_wicket_uuid;
-      update_post_meta( $membership['membership_subscription_id'], '_wicket_membership_'.$membership['membership_product_id'], json_encode( $subscription_meta_array) );
+      Helper::update_json_meta( 'post', $membership['membership_subscription_id'], '_wicket_membership_'.$membership['membership_product_id'], $subscription_meta_array );
       $customer_meta_array['membership_subscription_id'] = $membership['membership_subscription_id'];
       $this->wicket_update_subscription_meta_membership_post_id( $membership_post, $membership, true );
     }
@@ -2696,7 +2703,7 @@ function get_item_data ( $other_data, $cart_item ) {
     $customer_meta_array['membership_post_id'] = $membership_post;
     $customer_meta_array['membership_tier_post_id'] = $membership['membership_tier_post_id'];
     $customer_meta_array['membership_wicket_uuid'] = $membership_wicket_uuid;
-    update_user_meta( $membership['user_id'], '_wicket_membership_'.$membership_post, json_encode( $customer_meta_array) );
+    Helper::update_json_meta( 'user', $membership['user_id'], '_wicket_membership_'.$membership_post, $customer_meta_array );
     return $membership_post;
   }
 
@@ -3892,12 +3899,23 @@ function get_item_data ( $other_data, $cart_item ) {
   /**
    * Published bundles each user's memberships belong to, as name/status pairs.
    *
-   * One query for the whole page; newest membership first, one entry per bundle.
+   * The status is the user's own membership status within that bundle, not the
+   * bundle's status. When a user holds several memberships in one bundle the entry
+   * reflects the newest one that passes the status filter.
    *
-   * @param  array  $user_ids  User IDs keyed by membership post ID.
+   * One query for the whole page; newest membership first, one entry per bundle.
+   * By default every membership counts, whatever its status. Pass $membership_statuses
+   * to keep only bundles the user holds a membership in with one of those statuses.
+   * Removing a member cancels their seat but leaves its membership_bundle_id meta in
+   * place, so callers that show current bundles should pass the live statuses.
+   *
+   * @param  array      $user_ids             User IDs keyed by membership post ID.
+   * @param  array|null $membership_statuses  Membership statuses to include, e.g.
+   *                                          [ 'active', 'grace_period' ]. Null (default)
+   *                                          applies no status filter.
    * @return array<string, array<int, array{name: string, status: string}>>  Keyed by user ID.
    */
-  private function get_membership_bundles_by_user_ids( array $user_ids ) {
+  private function get_membership_bundles_by_user_ids( array $user_ids, ?array $membership_statuses = null ) {
     global $wpdb;
     $user_ids = array_values( array_unique( array_filter( $user_ids, function ( $id ) {
       return $id !== '' && $id !== null;
@@ -3906,21 +3924,36 @@ function get_item_data ( $other_data, $cart_item ) {
       return [];
     }
     $placeholders = implode( ',', array_fill( 0, count( $user_ids ), '%s' ) );
+    $status_clause = '';
+    $status_args   = [];
+    if ( null !== $membership_statuses ) {
+      $status_args = array_values( $membership_statuses );
+      // An empty list can match nothing, and IN () is invalid SQL.
+      if ( empty( $status_args ) ) {
+        return [];
+      }
+      $status_clause = 'AND mstat.meta_value IN (' . implode( ',', array_fill( 0, count( $status_args ), '%s' ) ) . ')';
+    }
     $sql = $wpdb->prepare(
       "SELECT uid.meta_value AS user_id,
               b.ID AS bundle_id,
               b.post_title AS bundle_name,
-              bstat.meta_value AS bundle_status
+              mstat.meta_value AS membership_status
          FROM {$wpdb->posts} p
          INNER JOIN {$wpdb->postmeta} uid ON uid.post_id = p.ID AND uid.meta_key = 'user_id'
          INNER JOIN {$wpdb->postmeta} bid ON bid.post_id = p.ID AND bid.meta_key = 'membership_bundle_id'
          INNER JOIN {$wpdb->posts} b      ON b.ID = bid.meta_value AND b.post_type = %s AND b.post_status = 'publish'
-         LEFT JOIN  {$wpdb->postmeta} bstat ON bstat.post_id = b.ID AND bstat.meta_key = 'membership_status'
+         LEFT JOIN  {$wpdb->postmeta} mstat ON mstat.post_id = p.ID AND mstat.meta_key = 'membership_status'
         WHERE p.post_type = %s
           AND p.post_status = 'publish'
+          {$status_clause}
           AND uid.meta_value IN ({$placeholders})
         ORDER BY p.post_date DESC, p.ID ASC",
-      array_merge( [ Helper::get_membership_bundle_cpt_slug(), $this->membership_cpt_slug ], $user_ids )
+      array_merge(
+        [ Helper::get_membership_bundle_cpt_slug(), $this->membership_cpt_slug ],
+        $status_args,
+        $user_ids
+      )
     );
     $grouped = [];
     $seen    = [];
@@ -3931,7 +3964,7 @@ function get_item_data ( $other_data, $cart_item ) {
       $seen[ $row->user_id ][ $row->bundle_id ] = true;
       $grouped[ $row->user_id ][] = [
         'name'   => $row->bundle_name,
-        'status' => (string) $row->bundle_status,
+        'status' => (string) $row->membership_status,
       ];
     }
     return $grouped;
@@ -4100,8 +4133,18 @@ function get_item_data ( $other_data, $cart_item ) {
     // than one unbounded WP_Query per row.
     $tiers_by_key = $this->get_membership_tiers_by_group_key( $group_key, $page_keys );
 
-    // Bundles each individual row's user belongs to, also in one query.
-    $bundles_by_key = ( $type === 'organization' ) ? [] : $this->get_membership_bundles_by_user_ids( $page_keys );
+    // Bundles each individual row's user currently belongs to, also in one query.
+    // Live statuses only, like the Tier(s) column: a removed member's cancelled seat
+    // keeps its bundle link and must not keep the bundle on the row.
+    $bundles_by_key = ( $type === 'organization' ) ? [] : $this->get_membership_bundles_by_user_ids(
+      $page_keys,
+      [
+        Wicket_Memberships::STATUS_ACTIVE,
+        Wicket_Memberships::STATUS_DELAYED,
+        Wicket_Memberships::STATUS_GRACE,
+        Wicket_Memberships::STATUS_PENDING,
+      ]
+    );
 
     foreach ( $page_posts as $tier ) {
       $tier_meta = get_post_meta( $tier->ID );

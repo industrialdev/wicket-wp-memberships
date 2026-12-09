@@ -787,7 +787,8 @@ function wicket_update_membership_json_data( $post_id, $debug = 0, $membership_i
   $membership_next_tier_id = $membership['membership_next_tier_id'];
   $membership_next_tier_form_page_id = $membership['membership_next_tier_form_page_id'];
 
-  $membership_json = \Wicket_Memberships\Helper::get_membership_json_from_membership_post_data( $membership );
+  $membership_data = \Wicket_Memberships\Helper::get_membership_json_from_membership_post_data( $membership, false );
+  $membership_json = wp_json_encode( $membership_data );
 
   if($debug) {
     // Dry-run: capture (don't echo) the JSON that would be written so it can be shown on
@@ -809,10 +810,10 @@ function wicket_update_membership_json_data( $post_id, $debug = 0, $membership_i
   }
 
   delete_post_meta( $order_id, '_wicket_membership_'.$product_id );
-  $order_meta_id = add_post_meta( $order_id, '_wicket_membership_'.$product_id,  $membership_json, 1 );
+  $order_meta_id = \Wicket_Memberships\Helper::add_json_meta( 'post', $order_id, '_wicket_membership_'.$product_id, $membership_data, true );
 
   delete_post_meta( $subscription_id, '_wicket_membership_'.$product_id );
-  $subscription_meta_id = add_post_meta( $subscription_id, '_wicket_membership_'.$product_id,  $membership_json, 1 );
+  $subscription_meta_id = \Wicket_Memberships\Helper::add_json_meta( 'post', $subscription_id, '_wicket_membership_'.$product_id, $membership_data, true );
 
   $user_membership_json = get_user_meta( $user_id,'_wicket_membership_'.$post_id, true);
   if(empty($user_membership_json)) {
@@ -829,7 +830,7 @@ function wicket_update_membership_json_data( $post_id, $debug = 0, $membership_i
   $user_json = json_encode($user_json_array);
 
   delete_user_meta( $user_id, '_wicket_membership_'.$post_id );
-  $user_meta_id = add_user_meta( $user_id, '_wicket_membership_'.$post_id,  $user_json, 1 );
+  $user_meta_id = \Wicket_Memberships\Helper::add_json_meta( 'user', $user_id, '_wicket_membership_'.$post_id, $user_json_array, true );
   return $user_json;
 }
 

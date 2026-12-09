@@ -116,12 +116,12 @@ class Membership_Bundle_Renewal_Order_Controller {
       delete_post_meta( $bundle_post_id, 'membership_renewal_order_creation' );
     }
 
-    $claim = wp_json_encode( [
+    $claim = [
       'queued_at' => current_time( 'c' ),
       'phase'     => 'creating_order',
-    ] );
+    ];
 
-    $claimed = add_post_meta( $bundle_post_id, 'membership_renewal_order_creation', $claim, true );
+    $claimed = Helper::add_json_meta( 'post', $bundle_post_id, 'membership_renewal_order_creation', $claim, true );
 
     if ( $claimed === false ) {
       // Lost the race — re-read to report the winner's state.
@@ -343,18 +343,29 @@ class Membership_Bundle_Renewal_Order_Controller {
     $raw   = get_post_meta( $bundle_post_id, 'membership_renewal_order_creation', true );
     $claim = $raw ? ( json_decode( $raw, true ) ?: [] ) : [];
 
-    update_post_meta( $bundle_post_id, 'membership_renewal_order_creation', wp_json_encode( [
+    Helper::update_json_meta( 'post', $bundle_post_id, 'membership_renewal_order_creation', [
       'queued_at'    => $claim['queued_at'] ?? current_time( 'c' ),
       'completed_at' => current_time( 'c' ),
       'order_id'     => $renewal_order->get_id(),
-    ] ) );
+    ] );
   }
 
+  /**
+   * Record a failed renewal order creation on the bundle.
+   *
+   * Replaces the `membership_renewal_order_creation` claim with a failure record, so a later run
+   * can clear it and try again.
+   *
+   * @param int    $bundle_post_id  Bundle post the renewal order was for.
+   * @param string $error_code      Why the order was not created.
+   *
+   * @return void
+   */
   private static function mark_renewal_order_creation_failed( int $bundle_post_id, string $error_code ): void {
-    update_post_meta( $bundle_post_id, 'membership_renewal_order_creation', wp_json_encode( [
+    Helper::update_json_meta( 'post', $bundle_post_id, 'membership_renewal_order_creation', [
       'failed_at'  => current_time( 'c' ),
       'error_code' => $error_code,
-    ] ) );
+    ] );
   }
 
   /**

@@ -500,7 +500,7 @@ class Admin_Controller {
       $customer_meta = get_user_meta( $membership->user_id, '_wicket_membership_'.$membership->ID );
       $customer_meta_array = json_decode( $customer_meta[0] ?? '', true) ?? [];
       $customer_meta_array['org_name'] = $org_name;
-      update_user_meta( $membership->user_id, '_wicket_membership_'.$membership->ID, json_encode( $customer_meta_array) );
+      Helper::update_json_meta( 'user', $membership->user_id, '_wicket_membership_'.$membership->ID, $customer_meta_array );
     }
   }
 
@@ -881,6 +881,8 @@ class Admin_Controller {
     $wicket_response = $Membership_Controller->update_mdp_record( $membership, $data );
 
     $membership['membership_subscription_id'] = $membership_post['membership_subscription_id'][0];
+    // has_next_payment_date() needs the tier to tell instalments from a term-end charge.
+    $membership['membership_tier_post_id'] = $membership_post['membership_tier_post_id'][0] ?? 0;
     $membership['membership_next_tier_id'] = $data['membership_next_tier_id'];
     $membership['membership_next_tier_form_page_id'] = $data['membership_next_tier_form_page_id'];
     $membership['membership_next_tier_subscription_renewal'] = $data['membership_next_tier_subscription_renewal'];
@@ -915,6 +917,18 @@ class Admin_Controller {
     return new \WP_REST_Response($response_array, $response_code);
   }
 
+  /**
+   * Change the owner of an organization membership, in the MDP and on the local records.
+   *
+   * Changes the owner in the MDP first and stops on an MDP error. Then moves the membership post,
+   * the member's JSON copy and the order and subscription copies to the new owner.
+   *
+   * @param array<string, mixed>|\WP_REST_Request $request  `membership_post_id` and `new_owner_uuid`
+   *                                                       (the new owner's MDP person UUID).
+   *
+   * @return \WP_REST_Response  200 on success; 400 with `error` when the owner is the same or the
+   *                            MDP call fails.
+   */
   public static function update_membership_change_ownership( $request ) {
     $membership_post_id = $request['membership_post_id'];
     $membership = Helper::get_post_meta( $membership_post_id );
@@ -949,7 +963,7 @@ class Admin_Controller {
     $customer_meta_array["user_id"] = $user->ID;
     $customer_meta_array["membership_user_uuid"] = $new_owner_uuid;
 
-    $user_meta_updated = update_user_meta( $user->ID, '_wicket_membership_'.$membership_post_id, json_encode( $customer_meta_array) );
+    $user_meta_updated = Helper::update_json_meta( 'user', $user->ID, '_wicket_membership_'.$membership_post_id, $customer_meta_array );
     $user_meta_removed = delete_user_meta( $membership['user_id'], '_wicket_membership_'.$membership_post_id );
 
     update_post_meta( $membership_post_id, 'user_name', $user->display_name );
@@ -970,7 +984,7 @@ class Admin_Controller {
           $order_meta_array['membership_wp_user_display_name'] = $user->display_name;
           $order_meta_array['membership_wp_user_email'] = $user->user_email;
           $order_meta_array['membership_user_uuid'] = $new_owner_uuid;
-          update_post_meta( $membership['membership_parent_order_id'], '_wicket_membership_'.$membership['membership_product_id'], json_encode( $order_meta_array) );
+          Helper::update_json_meta( 'post', $membership['membership_parent_order_id'], '_wicket_membership_'.$membership['membership_product_id'], $order_meta_array );
 
           $order->set_customer_id($user->ID);
           $order->save();
@@ -989,7 +1003,7 @@ class Admin_Controller {
           $subscription_meta_array['user_name'] = $user->display_name;
           $subscription_meta_array['user_email'] = $user->user_email;
           $subscription_meta_array['membership_user_uuid'] = $new_owner_uuid;
-          update_post_meta( $membership['membership_subscription_id'], '_wicket_membership_'.$membership['membership_product_id'], json_encode( $subscription_meta_array) );  
+          Helper::update_json_meta( 'post', $membership['membership_subscription_id'], '_wicket_membership_'.$membership['membership_product_id'], $subscription_meta_array );  
     
           $sub->set_customer_id($user->ID);
           $sub->save();
@@ -1204,10 +1218,10 @@ class Admin_Controller {
       $customer_meta_array['membership_user_uuid'] = $person_uuid;
       $customer_meta_array['user_name'] = $user_name;
       $customer_meta_array['user_email'] = $merged_user->user_email;
-      update_user_meta( $merged_user->ID, '_wicket_membership_'.$membership_post_id, json_encode( $customer_meta_array) );
+      Helper::update_json_meta( 'user', $merged_user->ID, '_wicket_membership_'.$membership_post_id, $customer_meta_array );
 
       if(!empty($customer_meta_array['membership_parent_order_id'])) {
-        update_post_meta( $customer_meta_array['membership_parent_order_id'], '_wicket_membership_'.$customer_meta_array['membership_product_id'], json_encode( $customer_meta_array) );
+        Helper::update_json_meta( 'post', $customer_meta_array['membership_parent_order_id'], '_wicket_membership_'.$customer_meta_array['membership_product_id'], $customer_meta_array );
         $order = wc_get_order($customer_meta_array['membership_parent_order_id']);
         if(!empty($order)) {
           $order->set_customer_id($merged_user->ID);
@@ -1217,7 +1231,7 @@ class Admin_Controller {
         }
       }
       if(!empty($customer_meta_array['membership_subscription_id'])) {
-        update_post_meta( $customer_meta_array['membership_subscription_id'], '_wicket_membership_'.$customer_meta_array['membership_product_id'], json_encode( $customer_meta_array) );  
+        Helper::update_json_meta( 'post', $customer_meta_array['membership_subscription_id'], '_wicket_membership_'.$customer_meta_array['membership_product_id'], $customer_meta_array );  
         $subscription = wcs_get_subscription($customer_meta_array['membership_subscription_id']);
         if(!empty($subscription)) {
           $subscription->set_customer_id($merged_user->ID);
@@ -2145,11 +2159,10 @@ class Admin_Controller {
    * @see Membership_Controller::get_membership_array_from_order_and_product_id()
    */
   protected function write_switch_membership_records( $old_membership_post_id, $new_membership_post_id, $key_order_id, $switch_iso_date ) {
-    $record      = $this->build_switch_membership_record( $new_membership_post_id );
-    $record_json = json_encode( $record );
+    $record = $this->build_switch_membership_record( $new_membership_post_id );
 
     if ( ! empty( $key_order_id ) && ! empty( $record['membership_product_id'] ) ) {
-      update_post_meta( $key_order_id, '_wicket_membership_' . $record['membership_product_id'], $record_json );
+      Helper::update_json_meta( 'post', $key_order_id, '_wicket_membership_' . $record['membership_product_id'], $record );
     }
 
     if ( empty( $record['user_id'] ) ) {
@@ -2160,7 +2173,7 @@ class Admin_Controller {
       return $record;
     }
 
-    update_user_meta( $record['user_id'], '_wicket_membership_' . $new_membership_post_id, $record_json );
+    Helper::update_json_meta( 'user', $record['user_id'], '_wicket_membership_' . $new_membership_post_id, $record );
 
     $old_record = json_decode( (string) get_user_meta( $record['user_id'], '_wicket_membership_' . $old_membership_post_id, true ), true );
     if ( is_array( $old_record ) ) {
@@ -2168,7 +2181,7 @@ class Admin_Controller {
       $old_record['membership_ends_at']           = $switch_iso_date;
       $old_record['membership_expires_at']        = $switch_iso_date;
       $old_record['membership_grace_period_days'] = 0;
-      update_user_meta( $record['user_id'], '_wicket_membership_' . $old_membership_post_id, json_encode( $old_record ) );
+      Helper::update_json_meta( 'user', $record['user_id'], '_wicket_membership_' . $old_membership_post_id, $old_record );
     }
 
     return $record;
@@ -2203,7 +2216,7 @@ class Admin_Controller {
       wc_update_order_item_meta( $item_id, '_membership_post_id_renew', $new_membership_post_id );
     }
     if ( ! empty( $item_ids ) && ! empty( $old_product_id ) ) {
-      update_post_meta( $subscription->get_id(), '_wicket_membership_' . $old_product_id, json_encode( $this->build_switch_membership_record( $new_membership_post_id ) ) );
+      Helper::update_json_meta( 'post', $subscription->get_id(), '_wicket_membership_' . $old_product_id, $this->build_switch_membership_record( $new_membership_post_id ) );
     }
 
     $tier_name       = $membership_tier->get_mdp_tier_name();
@@ -2318,7 +2331,7 @@ class Admin_Controller {
 
       // The user-meta and key-order records are written for every switch by
       // write_switch_membership_records(); the subscription's own record is written here.
-      update_post_meta( $new_subscription->get_id(), '_wicket_membership_' . $record['membership_product_id'], json_encode( $record ) );
+      Helper::update_json_meta( 'post', $new_subscription->get_id(), '_wicket_membership_' . $record['membership_product_id'], $record );
 
       // The order path already notes its subscription when the switch completes.
       if ( $admin_replacement ) {
@@ -2754,7 +2767,7 @@ class Admin_Controller {
     $old_customer_meta_array['membership_expires_at'] = $now_iso_date;
     $old_customer_meta_array['membership_status'] = Wicket_Memberships::STATUS_CANCELLED;
     //$old_customer_meta_array["membership_subscription_id"] = '';
-    update_user_meta( $user->ID, '_wicket_membership_'.$membership_post_id, json_encode( $old_customer_meta_array) );
+    Helper::update_json_meta( 'user', $user->ID, '_wicket_membership_'.$membership_post_id, $old_customer_meta_array );
 
     $new_customer_meta_array["user_name"] = $user->display_name;
     $new_customer_meta_array["user_email"] = $user->user_email;
@@ -2762,7 +2775,7 @@ class Admin_Controller {
     $new_customer_meta_array["membership_user_uuid"] = $new_owner_uuid;
     $new_customer_meta_array["membership_starts_at"] = $now_iso_date;
     //$new_customer_meta_array["membership_parent_order_id"] = '';
-    update_user_meta( $user->ID, '_wicket_membership_'.$new_post_id, json_encode( $new_customer_meta_array) );
+    Helper::update_json_meta( 'user', $user->ID, '_wicket_membership_'.$new_post_id, $new_customer_meta_array );
 
     if( $subscription_id = get_post_meta( $membership_post_id, 'membership_subscription_id', true)) {
       $product_id = get_post_meta( $membership_post_id, 'membership_product_id', true);
@@ -2778,7 +2791,7 @@ class Admin_Controller {
           $subscription_meta_array['user_email'] = $user->user_email;
           $subscription_meta_array['membership_user_uuid'] = $new_owner_uuid;
           $subscription_meta_array['membership_wickets'] = $membership_wicket_uuid;
-          update_post_meta( $subscription_id, '_wicket_membership_'.$product_id, json_encode( $subscription_meta_array) );
+          Helper::update_json_meta( 'post', $subscription_id, '_wicket_membership_'.$product_id, $subscription_meta_array );
 
           $sub->set_customer_id($user->ID);
           $sub->save();
