@@ -584,10 +584,12 @@ const MemberList = ({ memberType, editMemberUrl, filterBundleId, filterTierUuid,
                   { showBundlesColumn && (
                     <td>
                       {(() => {
+                        // status is the member's own membership status within the bundle.
                         const BUNDLE_STATUS_LABELS = {
-                          active:  __('Active', 'wicket-memberships'),
-                          pending: __('Pending Approval', 'wicket-memberships'),
-                          delayed: __('Delayed', 'wicket-memberships'),
+                          active:       __('Active', 'wicket-memberships'),
+                          pending:      __('Pending Approval', 'wicket-memberships'),
+                          delayed:      __('Delayed', 'wicket-memberships'),
+                          grace_period: __('Grace Period', 'wicket-memberships'),
                         };
                         const visibleBundles = (member.user.all_membership_bundles || [])
                           .filter((b) => Object.hasOwn(BUNDLE_STATUS_LABELS, b.status));
