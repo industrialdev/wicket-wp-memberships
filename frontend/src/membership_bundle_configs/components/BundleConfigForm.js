@@ -152,6 +152,18 @@ const BundleConfigForm = ({
 
         <EligibleTiersSection
           eligibleTierIds={form.bundle_config_data.eligible_tier_ids}
+          allowGracePeriodMembers={
+            form.bundle_config_data.allow_grace_period_members
+          }
+          onAllowGracePeriodMembersChange={(allow) =>
+            setForm((currentForm) => ({
+              ...currentForm,
+              bundle_config_data: {
+                ...currentForm.bundle_config_data,
+                allow_grace_period_members: allow,
+              },
+            }))
+          }
           isDisabled={isInteractionLocked}
           isLoading={isEditing && !isRecordReady}
           isLoadingOptions={tiersRequest?.status === "loading"}

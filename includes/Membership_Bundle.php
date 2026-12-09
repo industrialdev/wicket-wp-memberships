@@ -39,7 +39,8 @@ class Membership_Bundle {
    */
   private static array $access_cache = [];
 
-  // Statuses an existing standalone membership may have to be converted into a bundle seat.
+  // Statuses an existing standalone membership may always have to be converted into a bundle seat.
+  // Grace period is added per bundle by get_convertible_membership_statuses() when its config opts in.
   private const EXISTING_MEMBER_STATUSES = [
     Wicket_Memberships::STATUS_PENDING,
     Wicket_Memberships::STATUS_ACTIVE,
@@ -407,8 +408,95 @@ class Membership_Bundle {
   }
 
   /**
-   * Find a WP user's standalone (not already in any bundle) active individual
-   * memberships whose tier is eligible for this bundle's config — the
+   * Of the given memberships, return those whose tier and status allow them to join this bundle.
+   *
+   * This is the single definition of which memberships are eligible. It applies:
+   *   - the bundle config's eligible tiers (an empty list means every tier). A membership's tier
+   *     is its tier post ID meta, or its tier UUID when that meta is missing, and
+   *   - the status rule: pending, active and delayed, plus grace period when the
+   *     bundle's config opts in.
+   * It does not check whether a membership already belongs to a bundle, and it does not
+   * run the site filter. Callers handle those themselves, since the admin and the member
+   * portal treat them differently.
+   *
+   * Works on any number of memberships with a fixed number of database queries: post meta
+   * is loaded once for the whole batch and the config is read once.
+   *
+   * @param int[] $membership_post_ids Membership post IDs.
+   * @return int[] The eligible IDs, in the order given.
+   */
+  public function filter_eligible_memberships( array $membership_post_ids ): array {
+    $ids = array_values( array_unique( array_filter( array_map( 'intval', $membership_post_ids ) ) ) );
+    if ( empty( $ids ) ) {
+      return [];
+    }
+
+    update_meta_cache( 'post', $ids );
+
+    $statuses = $this->get_convertible_membership_statuses();
+    $config   = $this->get_config();
+
+    // Tier UUID => tier post ID for the config's eligible tiers, built once and only when a
+    // membership lacks its tier post ID meta (the portal matches memberships to tiers by UUID).
+    $tier_ids_by_uuid = null;
+
+    return array_values( array_filter(
+      $ids,
+      function ( int $membership_post_id ) use ( $statuses, $config, &$tier_ids_by_uuid ): bool {
+        if ( ! \in_array( get_post_meta( $membership_post_id, 'membership_status', true ), $statuses, true ) ) {
+          return false;
+        }
+
+        if ( ! $config instanceof Membership_Bundle_Config ) {
+          return true;
+        }
+
+        $tier_post_id = (int) get_post_meta( $membership_post_id, 'membership_tier_post_id', true );
+        if ( $tier_post_id <= 0 ) {
+          if ( null === $tier_ids_by_uuid ) {
+            $tier_ids_by_uuid = [];
+            foreach ( $config->get_eligible_tier_ids() as $eligible_tier_id ) {
+              $tier_uuid = strtolower( (string) ( new Membership_Tier( $eligible_tier_id ) )->get_mdp_tier_uuid() );
+              if ( '' !== $tier_uuid ) {
+                $tier_ids_by_uuid[ $tier_uuid ] = $eligible_tier_id;
+              }
+            }
+          }
+
+          $tier_post_id = $tier_ids_by_uuid[ strtolower( (string) get_post_meta( $membership_post_id, 'membership_tier_uuid', true ) ) ] ?? 0;
+        }
+
+        return $config->is_tier_eligible( $tier_post_id );
+      }
+    ) );
+  }
+
+  /**
+   * Of the given memberships, return those eligible for the member portal (self-serve).
+   *
+   * The portal is stricter than the admin: it starts from filter_eligible_memberships() and
+   * additionally refuses pending and delayed memberships. Like that method, it works on any
+   * number of memberships with a fixed number of queries.
+   *
+   * @param int[] $membership_post_ids Membership post IDs.
+   * @return int[] The eligible IDs, in the order given.
+   */
+  public function filter_self_serve_eligible_memberships( array $membership_post_ids ): array {
+    return array_values( array_filter(
+      $this->filter_eligible_memberships( $membership_post_ids ),
+      fn( int $membership_post_id ): bool => ! \in_array(
+        get_post_meta( $membership_post_id, 'membership_status', true ),
+        [ Wicket_Memberships::STATUS_PENDING, Wicket_Memberships::STATUS_DELAYED ],
+        true
+      )
+    ) );
+  }
+
+  /**
+   * Find a WP user's standalone (not already in any bundle) individual
+   * memberships that are eligible for this bundle: an eligible tier and a status
+   * that may join (pending, active or delayed, plus grace period when this
+   * bundle's config allows it), and that the site's eligibility filter accepts — the
    * discovery step behind the bundle-side "Add Member" existing-membership
    * option (mirrors add_member()'s mode = 'existing' path, but read-only and
    * queried from the person's side rather than by a known membership post ID).
@@ -417,8 +505,6 @@ class Membership_Bundle {
    * @return array Each entry: membership_post_id, tier_post_id, tier_name, starts_at, ends_at, status.
    */
   public function get_eligible_memberships_for_user( int $user_id ): array {
-    $valid_statuses = self::EXISTING_MEMBER_STATUSES;
-
     $posts = get_posts( [
       'post_type'      => Helper::get_membership_cpt_slug(),
       'post_status'    => 'publish',
@@ -426,11 +512,13 @@ class Membership_Bundle {
       'fields'         => 'ids',
       'meta_query'     => [
         'relation' => 'AND',
-        [ 'key' => 'user_id',           'value' => $user_id ],
-        [ 'key' => 'membership_type',   'value' => 'individual' ],
-        [ 'key' => 'membership_status', 'value' => $valid_statuses, 'compare' => 'IN' ],
+        [ 'key' => 'user_id',         'value' => $user_id ],
+        [ 'key' => 'membership_type', 'value' => 'individual' ],
       ],
     ] );
+
+    // The shared tier and status rules decide which of this person's memberships qualify.
+    $posts = $this->filter_eligible_memberships( $posts );
 
     $memberships = [];
     foreach ( $posts as $membership_post_id ) {
@@ -448,7 +536,10 @@ class Membership_Bundle {
       }
 
       $tier_post_id = (int) get_post_meta( $membership_post_id, 'membership_tier_post_id', true );
-      if ( ! Membership_Bundle_Config::is_tier_eligible_for_bundle( $this, $tier_post_id ) ) {
+
+      // Site-level rules run last, only on memberships our own rules already allow.
+      $person_uuid = self::resolve_membership_person_uuid( $membership_post_id, $user_id );
+      if ( '' !== $person_uuid && ! $this->is_person_eligible( $person_uuid, $tier_post_id, $membership_post_id ) ) {
         continue;
       }
 
@@ -692,8 +783,141 @@ class Membership_Bundle {
   }
 
   /**
+   * Resolve the MDP person UUID behind a membership record.
+   *
+   * Order: the membership's own stored UUID, then the WP user's login when it is a valid UUID
+   * (users created from the MDP), then the MDP person matched by the user's email address.
+   * The email step covers legacy accounts whose login is not the person UUID, the same case
+   * get_eligible_memberships_for_person() handles, and it never creates a person.
+   *
+   * @param int $membership_post_id Membership post ID.
+   * @param int $fallback_user_id   WP user ID to resolve from when the membership has no stored UUID or user.
+   * @return string Person UUID, or an empty string when it cannot be resolved.
+   */
+  public static function resolve_membership_person_uuid( int $membership_post_id, int $fallback_user_id = 0 ): string {
+    $person_uuid = (string) get_post_meta( $membership_post_id, 'membership_user_uuid', true );
+    if ( '' !== $person_uuid ) {
+      return $person_uuid;
+    }
+
+    $user_id = (int) get_post_meta( $membership_post_id, 'user_id', true );
+    $user    = get_userdata( $user_id > 0 ? $user_id : $fallback_user_id );
+    if ( ! $user ) {
+      return '';
+    }
+
+    $login = (string) $user->user_login;
+    if ( \function_exists( 'isValidUuid' ) ? \isValidUuid( $login ) : wp_is_uuid( $login ) ) {
+      return $login;
+    }
+
+    // Legacy account: resolve the person by email, once per user per request (an MDP lookup).
+    static $by_email = [];
+    $cache_key       = $user->ID . '|' . $user->user_email;
+    if ( ! array_key_exists( $cache_key, $by_email ) ) {
+      $by_email[ $cache_key ] = '';
+
+      if ( '' !== (string) $user->user_email && \function_exists( 'wicket_resolve_person_by_email' ) ) {
+        $person = wicket_resolve_person_by_email( (string) $user->user_email, [ 'create' => false ] );
+        if ( 'found' === ( $person['status'] ?? '' ) ) {
+          $by_email[ $cache_key ] = (string) ( $person['uuid'] ?? '' );
+        }
+      }
+    }
+
+    return $by_email[ $cache_key ];
+  }
+
+  /**
+   * Whether the site's own rules allow this person to join this bundle.
+   *
+   * This is the person-level counterpart to Membership_Bundle_Config::is_tier_eligible_for_bundle().
+   * It runs the `wicket_mship_bundle_tier_eligibility_status` filter, the same hook the member
+   * portal's Add Member modal uses, with the default 'eligible'. A callback may return the
+   * portal's text states or a plain boolean:
+   *   - 'eligible' or true  => eligible
+   *   - anything else       => not eligible ('not_eligible', 'in_bundle', false, and also null
+   *                            or an unknown value, so a callback that forgets to return fails closed)
+   *
+   * Call this only after the plugin's own rules have passed. It is meant for a site to narrow
+   * eligibility (e.g. require an MDP person status), so a true result must never override a
+   * failed built-in rule. A callback that throws is logged and treated as not eligible.
+   *
+   * Filter arguments: string $status, array $tier_row, string $person_uuid, int $user_id
+   * (0 when the person has no WP user yet), int $bundle_post_id, ?\WP_Post $membership_post
+   * (null when no membership exists yet). $tier_row mirrors the portal's row; its 'products'
+   * list is always empty here.
+   *
+   * @param string   $person_uuid        MDP person UUID.
+   * @param int      $tier_post_id       Post ID of the individual Membership_Tier.
+   * @param int|null $membership_post_id Existing membership being converted, if any.
+   * @return bool
+   */
+  public function is_person_eligible( string $person_uuid, int $tier_post_id, ?int $membership_post_id = null ): bool {
+    $membership_post = $membership_post_id ? get_post( $membership_post_id ) : null;
+    $raw_status      = $membership_post ? (string) get_post_meta( $membership_post->ID, 'membership_status', true ) : null;
+    $status_names    = Helper::get_all_status_names();
+    $local_user      = get_user_by( 'login', $person_uuid );
+
+    $tier_row = [
+      'id'                      => $tier_post_id,
+      'name'                    => wp_specialchars_decode( get_the_title( $tier_post_id ) ),
+      'products'                => [],
+      'eligibility_status'      => 'eligible',
+      'membership_status'       => $raw_status,
+      'membership_status_label' => $raw_status && isset( $status_names[ $raw_status ] ) ? $status_names[ $raw_status ]['name'] : null,
+      'starts_at'               => $membership_post ? get_post_meta( $membership_post->ID, 'membership_starts_at', true ) : null,
+      'ends_at'                 => $membership_post ? get_post_meta( $membership_post->ID, 'membership_ends_at', true ) : null,
+    ];
+
+    try {
+      $filtered = apply_filters(
+        'wicket_mship_bundle_tier_eligibility_status',
+        'eligible',
+        $tier_row,
+        $person_uuid,
+        $local_user ? (int) $local_user->ID : 0,
+        $this->post_id,
+        $membership_post instanceof \WP_Post ? $membership_post : null
+      );
+    } catch ( \Throwable $e ) {
+      Wicket()->log()->error( 'Membership_Bundle::is_person_eligible: eligibility filter callback threw, treating as not eligible', [
+        'source'       => 'wicket-memberships',
+        'post_id'      => $this->post_id,
+        'person_uuid'  => $person_uuid,
+        'tier_post_id' => $tier_post_id,
+        'error'        => $e->getMessage(),
+      ] );
+
+      return false;
+    }
+
+    // Fail closed: only an explicit 'eligible' or true passes.
+    return true === $filtered || 'eligible' === $filtered;
+  }
+
+  /**
+   * Statuses an existing standalone membership may have to be converted into a seat of this bundle.
+   *
+   * The base list is always allowed. Grace period is added only when the
+   * bundle's config opts in (off when the setting is missing).
+   *
+   * @return string[]
+   */
+  private function get_convertible_membership_statuses(): array {
+    $statuses = self::EXISTING_MEMBER_STATUSES;
+
+    if ( Membership_Bundle_Config::bundle_allows_grace_period_members( $this ) ) {
+      $statuses[] = Wicket_Memberships::STATUS_GRACE;
+    }
+
+    return $statuses;
+  }
+
+  /**
    * Assert a membership can be converted into a seat via add_member()'s existing path:
-   * a standalone individual membership with a user, in a pending/active/delayed status.
+   * a standalone individual membership with a user, in a status that may join (pending, active or
+   * delayed, plus grace period when this bundle's config allows it).
    * Mirrors the filter in get_eligible_memberships_for_user().
    *
    * @param int $membership_post_id Existing wicket_membership post ID.
@@ -728,9 +952,12 @@ class Membership_Bundle {
     }
 
     $status = get_post_meta( $membership_post_id, 'membership_status', true );
-    if ( ! \in_array( $status, self::EXISTING_MEMBER_STATUSES, true ) ) {
+    if ( ! \in_array( $status, $this->get_convertible_membership_statuses(), true ) ) {
       Wicket()->log()->error( 'Membership_Bundle::add_member: existing membership status does not allow conversion', $log_context + [ 'status' => $status ] );
-      return new \WP_Error( 'invalid_membership_status', __( 'Only a pending, active, or delayed membership can be added to a membership bundle.', 'wicket-memberships' ) );
+      $message = Membership_Bundle_Config::bundle_allows_grace_period_members( $this )
+        ? __( 'Only a pending, active, delayed, or grace period membership can be added to a membership bundle.', 'wicket-memberships' )
+        : __( 'Only a pending, active, or delayed membership can be added to a membership bundle.', 'wicket-memberships' );
+      return new \WP_Error( 'invalid_membership_status', $message );
     }
 
     return null;
