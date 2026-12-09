@@ -1646,7 +1646,7 @@ class Admin_Controller {
     if ( ! empty( $order_id ) ) {
       // §9.5 — overwrite the three linkage keys the meta copy (:1300-1305) inherited from the OLD
       // membership so the new membership points at the order the customer actually paid.
-      $order_linkage = $this->get_order_switch_linkage( $order_id );
+      $order_linkage = $this->get_order_switch_linkage( $order_id, $membership_post_id );
       if ( ! empty( $order_linkage ) ) {
         update_post_meta( $new_post_id, 'membership_parent_order_id', $order_linkage['membership_parent_order_id'] );
         update_post_meta( $new_post_id, 'membership_subscription_id', $order_linkage['membership_subscription_id'] );
@@ -1659,7 +1659,7 @@ class Admin_Controller {
       if ( ! empty( $order_linkage['membership_subscription_id'] ) && function_exists( 'wcs_get_subscription' ) ) {
         $switch_subscription = \wcs_get_subscription( $order_linkage['membership_subscription_id'] );
         if ( $switch_subscription ) {
-          $this->handoff_switch_meta_to_renewal( $switch_subscription, $new_post_id );
+          $this->handoff_switch_meta_to_renewal( $switch_subscription, $new_post_id, $membership_post_id );
           $switch_new_subscription = $switch_subscription;
         }
       }
@@ -1805,22 +1805,38 @@ class Admin_Controller {
   /**
    * Resolve the billing linkage a switched membership should adopt from its paying order.
    *
-   * Order-driven switch only. The producer (create_switch_order) creates exactly one child
-   * subscription and one membership product line per switch order, so we take the first of each.
+   * Order-driven switch only. When the order has a subscription line whose switch marker names the
+   * switched membership, that line's subscription and product are used. One order can switch several
+   * memberships, e.g. a national and a chapter membership, and each must link to its own line
+   * (WWID-3314). Otherwise the first subscription and the first order line are used, as for the
+   * admin producer (create_switch_order), which creates one subscription and one line per order.
    * Uses wcs_get_subscriptions_for_order() directly — Membership_Controller::get_order_subscriptions()
    * is private to that class and unreachable here (see design delta D4).
    *
-   * @param  int $order_id  The paying switch order's WC order ID.
+   * @param  int      $order_id                     The paying switch order's WC order ID.
+   * @param  int|null $switched_membership_post_id  The membership being switched; null skips the line match.
    * @return array{membership_parent_order_id:int,membership_subscription_id:int|string,membership_product_id:int}
    *               Empty array when the order or its subscription cannot be resolved.
+   *
+   * @see Admin_Controller::get_switch_subscription_item() Finds the line that names the switched membership.
    */
-  protected function get_order_switch_linkage( $order_id ) {
+  protected function get_order_switch_linkage( $order_id, $switched_membership_post_id = null ) {
     if ( empty( $order_id ) || ! function_exists( 'wcs_get_subscriptions_for_order' ) ) {
       return [];
     }
     $order = wc_get_order( $order_id );
     if ( ! $order ) {
       return [];
+    }
+
+    $switch_line = $this->get_switch_subscription_item( $order_id, $switched_membership_post_id );
+    if ( $switch_line ) {
+      return [
+        'membership_parent_order_id' => $order_id,
+        'membership_subscription_id' => $switch_line['subscription']->get_id(),
+        // Variation first, as below, so variable subscriptions resolve to the correct tier.
+        'membership_product_id'      => $switch_line['item']->get_variation_id() ?: $switch_line['item']->get_product_id(),
+      ];
     }
 
     // Single child subscription per switch order; may be absent in edge cases.
@@ -1843,23 +1859,52 @@ class Admin_Controller {
   }
 
   /**
+   * Find the subscription line on a paying order whose switch marker names a membership.
+   *
+   * Reads subscription items, as the order processing loop does.
+   *
+   * @param  int      $order_id            The paying switch order's WC order ID.
+   * @param  int|null $membership_post_id  The membership being switched.
+   * @return array{subscription:\WC_Subscription,item:\WC_Order_Item_Product}|null  Null when no line names it.
+   */
+  protected function get_switch_subscription_item( $order_id, $membership_post_id ) {
+    if ( empty( $order_id ) || empty( $membership_post_id ) || ! function_exists( 'wcs_get_subscriptions_for_order' ) ) {
+      return null;
+    }
+    foreach ( \wcs_get_subscriptions_for_order( $order_id, [ 'order_type' => 'any' ] ) as $subscription ) {
+      foreach ( $subscription->get_items() as $item ) {
+        if ( (string) wc_get_order_item_meta( $item->get_id(), '_membership_post_id_switch', true ) === (string) $membership_post_id ) {
+          return [ 'subscription' => $subscription, 'item' => $item ];
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
    * Hand a switch subscription's line-item meta off from switch to renewal after a switch completes.
    *
    * Removes _membership_post_id_switch and writes _membership_post_id_renew = the new membership post
-   * ID on every subscription line item carrying the switch meta. WCS copies subscription line-item
+   * ID on the subscription line items carrying the switch meta. WCS copies subscription line-item
    * meta onto generated renewal orders, so this routes all future orders down the ordinary renewal
    * path and neutralises both re-entry paths in §9.8. Order line-item meta is deliberately left
    * intact as a permanent historical record — the processing loop reads subscription items, not order
    * items, so the retained order meta never re-triggers a switch.
    *
-   * @param  \WC_Subscription $subscription            The switch order's child subscription.
-   * @param  int              $new_membership_post_id  The membership post created by the switch.
+   * With $switched_membership_post_id, only the line naming that membership is rewritten. Other switch
+   * lines on the same subscription, e.g. the chapter line of a national + chapter order, keep their
+   * marker so the processing loop switches them too (WWID-3314).
+   *
+   * @param  \WC_Subscription $subscription                 The switch order's child subscription.
+   * @param  int              $new_membership_post_id       The membership post created by the switch.
+   * @param  int|null         $switched_membership_post_id  The membership the switch replaced; null rewrites every marked line.
    * @return void
    */
-  protected function handoff_switch_meta_to_renewal( $subscription, $new_membership_post_id ) {
+  protected function handoff_switch_meta_to_renewal( $subscription, $new_membership_post_id, $switched_membership_post_id = null ) {
     foreach ( $subscription->get_items() as $item ) {
-      // Only rewrite lines that actually carry the switch marker.
-      if ( wc_get_order_item_meta( $item->get_id(), '_membership_post_id_switch', true ) ) {
+      $switch_marker = wc_get_order_item_meta( $item->get_id(), '_membership_post_id_switch', true );
+      // Only rewrite lines that carry the switch marker, and only the switched membership's line when known.
+      if ( $switch_marker && ( null === $switched_membership_post_id || (string) $switch_marker === (string) $switched_membership_post_id ) ) {
         wc_delete_order_item_meta( $item->get_id(), '_membership_post_id_switch' );
         wc_update_order_item_meta( $item->get_id(), '_membership_post_id_renew', $new_membership_post_id );
       }
