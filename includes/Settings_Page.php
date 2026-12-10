@@ -120,6 +120,13 @@ class Settings_Page {
     // Core accordion behaviour for render_accordion(); its styles are already in wp-admin common.css.
     wp_enqueue_script( 'accordion' );
 
+    // WordPress's own dialog, for the Preview subscriptions window on the Tools tab, and that tab's script.
+    if ( 'tools' === sanitize_key( wp_unslash( $_GET['tab'] ?? '' ) ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+      wp_enqueue_script( 'jquery-ui-dialog' );
+      wp_enqueue_style( 'wp-jquery-ui-dialog' );
+      Settings_Tools::enqueue_scripts();
+    }
+
     if ( ! defined( 'WICKET_URL' ) ) {
       return;
     }
