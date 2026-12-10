@@ -411,6 +411,17 @@ class Settings_Tools {
                   <p class="description" id="wicket-mship-totals-recalc-taxes-help">Whether tax is worked out again during the recalculation.</p>
                 </td>
               </tr>
+              <tr>
+                <th scope="row"><label for="wicket-mship-totals-recalc-mdp">MDP updates</label></th>
+                <td>
+                  <select id="wicket-mship-totals-recalc-mdp" class="wicket-mship-select2" data-width="420px" data-dropdown-auto-width="true" form="<?php echo esc_attr( $form ); ?>" name="wicket_mship_totals_recalc[mdp]" aria-describedby="wicket-mship-totals-recalc-mdp-help">
+                    <?php foreach ( $choices['mdp'] as $value => $label ) : ?>
+                      <option value="<?php echo esc_attr( $value ); ?>"><?php echo esc_html( $label ); ?></option>
+                    <?php endforeach; ?>
+                  </select>
+                  <p class="description" id="wicket-mship-totals-recalc-mdp-help">Saving a subscription re-checks the linked membership's auto-renew flag and sends a change to MDP. Choose Do not update MDP to save the totals without any MDP call. The flag then updates the next time the subscription is saved. This pauses the plugin's own auto-renew sync only; other hooks that react to a subscription save are not covered, though none are typical. Applies to Recalculate Totals only.</p>
+                </td>
+              </tr>
             </tbody>
           </table>
 
@@ -470,14 +481,14 @@ class Settings_Tools {
     <table class="form-table" role="presentation">
       <tbody>
               <tr>
-                <th scope="row"><label for="wicket-mship-totals-recalc-no-billing">No billing country or state</label></th>
+                <th scope="row"><label for="wicket-mship-totals-recalc-no-billing">No country or state on the tax address</label></th>
                 <td>
                   <select id="wicket-mship-totals-recalc-no-billing" class="wicket-mship-select2" data-width="420px" data-dropdown-auto-width="true" form="<?php echo esc_attr( $form ); ?>" name="wicket_mship_totals_recalc[no_billing]" aria-describedby="wicket-mship-totals-recalc-no-billing-help">
                     <?php foreach ( $choices['no_billing'] as $value => $label ) : ?>
                       <option value="<?php echo esc_attr( $value ); ?>"><?php echo esc_html( $label ); ?></option>
                     <?php endforeach; ?>
                   </select>
-                  <p class="description" id="wicket-mship-totals-recalc-no-billing-help">The tax rate depends on the billing country and state of the subscription, so tax cannot be worked out for a subscription without them. Skipping leaves the subscription unchanged and lists it in the log. The store address can charge the wrong tax, for example the store's province on a member who lives in another. Applies when Calculate taxes is Yes.</p>
+                  <p class="description" id="wicket-mship-totals-recalc-no-billing-help">The tax rate depends on the country and state of the address WooCommerce taxes by, the billing address or the shipping address, as set in WooCommerce &gt; Settings &gt; Tax. Tax cannot be worked out for a subscription without them. Skipping leaves the subscription unchanged and lists it in the log. The store address can charge the wrong tax, for example the store's province on a member who lives in another. Applies when Calculate taxes is Yes.</p>
                 </td>
               </tr>
               <tr>
@@ -511,7 +522,7 @@ class Settings_Tools {
                       $parts[] = empty( $run['ids'] ) ? 'all subscriptions' : count( $run['ids'] ) . ' subscription(s)';
                       if ( empty( $run['finished'] ) ) {
                         // Unfinished with nothing queued means a batch died (timeout, out of memory) and the chain stopped.
-                        $queued  = as_has_scheduled_action( Subscription_Totals_Recalc::HOOK, [ 'mode' => $mode ], 'wicket-memberships' );
+                        $queued  = as_has_scheduled_action( Subscription_Totals_Recalc::HOOK, null, 'wicket-memberships' );
                         $parts[] = ( $queued ? 'in progress: ' : 'stopped before finishing: ' ) . (int) ( $run['processed'] ?? 0 ) . ' of ' . (int) ( $run['total'] ?? 0 ) . ' subscriptions';
                       } else {
                         $verb    = 'check' === $mode ? 'would change' : 'changed';
@@ -596,17 +607,30 @@ class Settings_Tools {
 
     nocache_headers();
     header( 'Content-Type: text/csv; charset=utf-8' );
-    // Sample data until the real query exists, and the file name says so.
-    header( 'Content-Disposition: attachment; filename="subscriptions-preview-SAMPLE-' . gmdate( 'Ymd-His' ) . '.csv"' );
+    // One row for each matching subscription, in the chosen order.
+    header( 'Content-Disposition: attachment; filename="subscriptions-preview-' . gmdate( 'Ymd-His' ) . '.csv"' );
 
     $out = fopen( 'php://output', 'w' );
     fputcsv( $out, [ 'subscription_id', 'status', 'customer', 'created', 'current_total', 'edit_link' ] );
     [ $orderby, $order ] = Subscription_Totals_Recalc::parse_sort( sanitize_key( wp_unslash( $_POST['orderby'] ?? '' ) ), sanitize_key( wp_unslash( $_POST['order'] ?? '' ) ) );
     foreach ( Subscription_Totals_Recalc::preview_all_rows( $options, $orderby, $order ) as $row ) {
-      fputcsv( $out, [ $row['id'], $row['status'], $row['customer'], $row['created'], $row['total'], $row['url'] ] );
+      fputcsv( $out, [ $row['id'], self::csv_safe( $row['status'] ), self::csv_safe( $row['customer'] ), $row['created'], $row['total'], $row['url'] ] );
     }
     fclose( $out );
     exit;
+  }
+
+  /**
+   * Make a text value safe to open in a spreadsheet.
+   *
+   * A cell that starts with =, +, - or @ (or a tab or carriage return) can be read as a formula, so a leading
+   * apostrophe makes it plain text.
+   *
+   * @param string $value  Text for one CSV cell.
+   * @return string
+   */
+  private static function csv_safe( string $value ): string {
+    return preg_match( '/^[=+\-@\t\r]/', $value ) ? "'" . $value : $value;
   }
 
   /**
@@ -623,7 +647,7 @@ class Settings_Tools {
       <ol class="ol-decimal">
         <li><strong>It finds the subscriptions.</strong> It applies the IDs, created dates, statuses, Existing total and Limit, lowest ID first. Preview shows this list without starting anything.</li>
         <li><strong>It works in the background.</strong> Action Scheduler runs batches of up to 50 subscriptions, one run at a time.</li>
-        <li><strong>It checks each subscription.</strong> A subscription with no billing country or state (when taxes are on), or with an unpaid renewal order, is skipped or kept, as you chose. Skipped ones go in the log.</li>
+        <li><strong>It checks each subscription.</strong> A subscription with no country or state on its tax address (when taxes are on), or with an unpaid renewal order, is skipped or kept, as you chose. Skipped ones go in the log.</li>
         <li><strong>It adds up the line items.</strong> It uses the line items already stored on the subscription, with its fees and shipping. It does not reprice from the product, so a product price change is not picked up.</li>
         <li><strong>It works out the tax.</strong> With <em>Calculate taxes: Yes</em>, it finds the tax rates for the subscription's billing address and writes the tax lines again. With <em>No</em>, the stored tax lines stay as they are.</li>
         <li><strong>It saves the new total.</strong> The order total becomes the items plus fees, shipping and tax. The save runs the same code as an admin saving the subscription by hand.</li>
@@ -638,6 +662,9 @@ class Settings_Tools {
         <li><strong>Other plugins that run on a subscription save</strong> run here too.</li>
         <li><strong>The next renewal uses the new total.</strong> The member sees the new total in My Account. At the next payment date, WooCommerce creates the renewal order from the new values. A renewal order that already exists keeps the total it was created with.</li>
       </ul>
+
+      <p><strong>Order notes</strong></p>
+      <p>Recalculate Totals adds a private order note to each subscription it changes, with the old and new total and the run's log name. Dry Run adds none.</p>
 
       <p><strong>What it does not do</strong></p>
       <ul class="ul-disc">
