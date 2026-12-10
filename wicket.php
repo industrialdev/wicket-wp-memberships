@@ -66,7 +66,7 @@ use Wicket_Memberships\Membership_Bundle_WP_REST_Controller;
 use Wicket_Memberships\Membership_Bundle_Block_Controller;
 use Wicket_Memberships\Membership_Subscription_Controller;
 use Wicket_Memberships\Membership_Bundle_Cron_Controller;
-use Wicket_Memberships\Bundle_Member_Resync;
+use Wicket_Memberships\Tools\Bundle_Member_Resync;
 use Wicket_Memberships\Membership_Bundle_Renewal_Order_Controller;
 use Wicket_Memberships\Import_Controller;
 use Wicket_Memberships\Settings;

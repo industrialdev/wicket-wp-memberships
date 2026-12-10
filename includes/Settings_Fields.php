@@ -72,7 +72,7 @@ class Settings_Fields {
       ],
       // Support tooling that acts on data, kept apart from configuration tabs.
       'tools' => [
-        'bundle_member_resync' => [ 'Bundle Member Resync', [ Settings_Jobs::class, 'render_bundle_resync_section' ], [] ],
+        'bundle_member_resync' => [ 'Bundle Member Resync', [ Settings_Tools::class, 'render_bundle_resync_section' ], [] ],
       ],
       'developer' => [
         'debug_settings' => [ 'Debug Settings', [ Settings_Page::class, 'section_debug_text' ], [] ],

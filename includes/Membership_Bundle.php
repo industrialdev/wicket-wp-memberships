@@ -4960,7 +4960,7 @@ class Membership_Bundle {
    * mid-run never shift the cursor. Cancelled and expired members are never changed. Start
    * dates are not synced: members keep the date they joined.
    *
-   * @see Bundle_Member_Resync::process_batch()
+   * @see \Wicket_Memberships\Tools\Bundle_Member_Resync::process_batch()
    *
    * @param bool $dry_run True to compare only (Check Only); nothing is written locally or to MDP.
    * @param int  $after_id Process members with a post ID above this; 0 starts at the first member.

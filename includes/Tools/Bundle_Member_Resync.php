@@ -1,6 +1,9 @@
 <?php
 
-namespace Wicket_Memberships;
+namespace Wicket_Memberships\Tools;
+
+use Wicket_Memberships\Helper;
+use Wicket_Memberships\Membership_Bundle;
 
 /**
  * Bundle Member Resync: the Tools tab's support tool that realigns bundle members with
@@ -11,7 +14,7 @@ namespace Wicket_Memberships;
  * in Membership_Bundle::resync_members(), which shares its write paths with the live cascades.
  *
  * @see Membership_Bundle::resync_members()
- * @see Settings_Jobs::render_bundle_resync_section()  UI and request handler.
+ * @see \Wicket_Memberships\Settings_Tools::render_bundle_resync_section()  UI and request handler.
  * @package Wicket_Memberships
  */
 class Bundle_Member_Resync {

@@ -269,9 +269,9 @@ class Settings {
     Settings_Jobs::render();
   }
 
-  /** @see Settings_Jobs::handle_bundle_resync_request() */
+  /** @see Settings_Tools::handle_bundle_resync_request() */
   public static function handle_bundle_resync_request() {
-    Settings_Jobs::handle_bundle_resync_request();
+    Settings_Tools::handle_bundle_resync_request();
   }
 
   /** @see Settings_Jobs::handle_manual_action_links() */
