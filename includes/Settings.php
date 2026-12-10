@@ -269,9 +269,24 @@ class Settings {
     Settings_Jobs::render();
   }
 
-  /** @see Settings_Jobs::handle_bundle_resync_request() */
+  /** @see Settings_Tools::handle_bundle_resync_request() */
   public static function handle_bundle_resync_request() {
-    Settings_Jobs::handle_bundle_resync_request();
+    Settings_Tools::handle_bundle_resync_request();
+  }
+
+  /** @see Settings_Tools::handle_totals_recalc_request() */
+  public static function handle_totals_recalc_request() {
+    Settings_Tools::handle_totals_recalc_request();
+  }
+
+  /** @see Settings_Tools::handle_totals_recalc_preview_ajax() */
+  public static function handle_totals_recalc_preview_ajax() {
+    Settings_Tools::handle_totals_recalc_preview_ajax();
+  }
+
+  /** @see Settings_Tools::handle_totals_recalc_preview_csv() */
+  public static function handle_totals_recalc_preview_csv() {
+    Settings_Tools::handle_totals_recalc_preview_csv();
   }
 
   /** @see Settings_Jobs::handle_manual_action_links() */

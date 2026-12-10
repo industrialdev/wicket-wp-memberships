@@ -120,6 +120,13 @@ class Settings_Page {
     // Core accordion behaviour for render_accordion(); its styles are already in wp-admin common.css.
     wp_enqueue_script( 'accordion' );
 
+    // WordPress's own dialog, for the Preview subscriptions window on the Tools tab, and that tab's script.
+    if ( 'tools' === sanitize_key( wp_unslash( $_GET['tab'] ?? '' ) ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+      wp_enqueue_script( 'jquery-ui-dialog' );
+      wp_enqueue_style( 'wp-jquery-ui-dialog' );
+      Settings_Tools::enqueue_scripts();
+    }
+
     if ( ! defined( 'WICKET_URL' ) ) {
       return;
     }
@@ -150,9 +157,10 @@ class Settings_Page {
   public static function render_accordion( $id, $title, $content ) {
     ?>
     <div class="accordion-container" style="max-width:990px;margin-top:12px;">
-      <div class="control-section accordion-section">
+      <?php // Core's accordion with the widget classes, so the title bar is core's own light grey (the Customizer-style "control-section" class would turn it white). ?>
+      <div class="accordion-section widget">
         <?php // Body-size heading so the panel reads as help text, not a section title. ?>
-        <h3 class="accordion-section-title" style="font-size:inherit;font-weight:400;">
+        <h3 class="accordion-section-title widget-top" style="font-size:inherit;font-weight:600;">
           <button type="button" class="accordion-trigger" aria-expanded="false" aria-controls="<?php echo esc_attr( $id ); ?>-content">
             <span class="accordion-title">
               <?php echo esc_html( $title ); ?>

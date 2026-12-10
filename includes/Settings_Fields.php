@@ -72,7 +72,12 @@ class Settings_Fields {
       ],
       // Support tooling that acts on data, kept apart from configuration tabs.
       'tools' => [
-        'bundle_member_resync' => [ 'Bundle Member Resync', [ Settings_Jobs::class, 'render_bundle_resync_section' ], [] ],
+        // Empty titles: WordPress prints no h2, because each tool's own card carries the name as its heading.
+        // Empty title, no fields: a row of links to each tool below.
+        'tools_nav' => [ '', [ Settings_Tools::class, 'render_tool_nav' ], [] ],
+        'bundle_member_resync' => [ '', [ Settings_Tools::class, 'render_bundle_resync_section' ], [] ],
+        // Empty title: WordPress prints no h2, because the tool's own card carries the name as its heading.
+        'subscription_totals_recalc' => [ '', [ Settings_Tools::class, 'render_totals_recalc_section' ], [] ],
       ],
       'developer' => [
         'debug_settings' => [ 'Debug Settings', [ Settings_Page::class, 'section_debug_text' ], [] ],
