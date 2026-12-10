@@ -9,7 +9,7 @@ use Wicket_Memberships\Membership_Bundle;
  * Bundle Member Resync: the Tools tab's support tool that realigns bundle members with
  * their bundle after a bug has caused drift.
  *
- * Owns the run lifecycle: queueing a Check Only or Resync run, processing it in Action
+ * Owns the run lifecycle: queueing a Dry Run or Resync run, processing it in Action
  * Scheduler batches, and writing each run's own log. The per-member compare-and-fix lives
  * in Membership_Bundle::resync_members(), which shares its write paths with the live cascades.
  *
@@ -28,7 +28,7 @@ class Bundle_Member_Resync {
   /** Most members one resync batch processes, so no single action runs long. */
   const BATCH_SIZE = 50;
 
-  /** Option holding the last Check Only and last Resync run, keyed 'check' / 'resync'. */
+  /** Option holding the last Dry Run and last Resync run, keyed 'check' / 'resync'. */
   const LAST_RUNS_OPTION = 'wicket_mship_bundle_resync_last_runs';
 
   public function __construct() {
@@ -36,19 +36,19 @@ class Bundle_Member_Resync {
   }
 
   /**
-   * Start a Check Only or Resync run over the given bundles, or over every bundle.
+   * Start a Dry Run or Resync run over the given bundles, or over every bundle.
    *
    * Only one run, of either mode, can be in progress at a time. Run state, including the
    * bundle queue and member cursor (last member ID seen), lives in LAST_RUNS_OPTION; the
    * Action Scheduler job gets only the mode, so no request input reaches it.
    *
    * @param int[] $bundle_ids Validated bundle post IDs; empty for every bundle.
-   * @param bool  $dry_run    True for Check Only.
+   * @param bool  $dry_run    True for Dry Run.
    * @return true|\WP_Error
    */
   public static function enqueue( array $bundle_ids, bool $dry_run ) {
     if ( as_has_scheduled_action( self::HOOK, null, 'wicket-memberships' ) ) {
-      return new \WP_Error( 'resync_in_progress', 'A Bundle Member Resync or Check Only run is already in progress. Wait for it to finish.' );
+      return new \WP_Error( 'resync_in_progress', 'A Bundle Member Resync or Dry Run is already in progress. Wait for it to finish.' );
     }
 
     $queue = $bundle_ids;
@@ -101,7 +101,7 @@ class Bundle_Member_Resync {
 
     self::log( $source, sprintf(
       '%s started by user %d: %s, %d members.',
-      $dry_run ? 'Check Only' : 'Resync',
+      $dry_run ? 'Dry Run' : 'Resync',
       get_current_user_id(),
       empty( $bundle_ids ) ? 'all ' . count( $queue ) . ' bundles' : 'bundles ' . implode( ', ', $queue ),
       $total
@@ -207,7 +207,7 @@ class Bundle_Member_Resync {
 
     self::log( $run['source'], sprintf(
       '%s finished: %d bundles, %d members checked, %d %s, %d unchanged, %d skipped, %d failed, %d with a broken MDP link.',
-      $dry_run ? 'Check Only' : 'Resync',
+      $dry_run ? 'Dry Run' : 'Resync',
       count( $queue ),
       $run['processed'],
       $run['changed'],

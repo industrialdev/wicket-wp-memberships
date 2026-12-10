@@ -95,7 +95,7 @@ class Settings_Tools {
   }
 
   /**
-   * Render the Tools tab's Bundle Member Resync section: target IDs, Check Only / Resync buttons, and the help panel.
+   * Render the Tools tab's Bundle Member Resync section: target IDs, Dry Run / Resync buttons, and the help panel.
    *
    * Tabs render inside the settings page's options.php form, so the controls bind via the
    * form attribute to a separate form printed in the footer; nesting would also submit its action=update.
@@ -105,8 +105,11 @@ class Settings_Tools {
    * @return void
    */
   public static function render_bundle_resync_section() {
+    self::open_tool_panel( 'Bundle Member Resync' );
+
     if ( empty( $_ENV['WICKET_MSHIP_ENABLE_BUNDLES'] ) ) {
       echo '<p class="description">Available when Membership Bundles are enabled.</p>';
+      self::close_tool_panel();
       return;
     }
 
@@ -124,62 +127,65 @@ class Settings_Tools {
       <?php
     } );
     ?>
-    <p style="max-width:990px">Realigns bundle members with their bundle: status, end, expiry and early renewal dates, and grace period, in WordPress and MDP. On healthy data a run changes nothing. Check Only reports what would change without writing anything.</p>
-    <p style="max-width:990px"><strong>Use only to repair drift:</strong> members normally stay in step with their bundle automatically. Run this when a bug has caused members to drift from their bundle and they need to be realigned.</p>
+    <p>Realigns bundle members with their bundle: status, end, expiry and early renewal dates, and grace period, in WordPress and MDP. On healthy data a run changes nothing. Dry Run reports what would change without writing anything.</p>
+    <p><strong>Use only to repair drift:</strong> members normally stay in step with their bundle automatically. Run this when a bug has caused members to drift from their bundle and they need to be realigned.</p>
     <?php if ( $notice ) : ?>
       <div class="notice notice-<?php echo esc_attr( $notice['type'] ); ?> inline"><p><?php echo esc_html( $notice['message'] ); ?></p></div>
     <?php endif; ?>
-    <?php // A form panel, not a jobs-table row: one input, a status and two actions read better as label → control rows. ?>
-    <div class="widefat" style="max-width:990px;box-sizing:border-box;padding:16px 20px">
-      <div style="display:grid;grid-template-columns:140px minmax(0,1fr);gap:16px 20px;align-items:start">
-        <label for="wicket-mship-bundle-resync-ids" style="padding-top:5px"><strong>Bundles</strong></label>
-        <div>
-          <input type="text" id="wicket-mship-bundle-resync-ids" form="wicket-mship-bundle-resync-form" name="wicket_mship_bundle_resync_ids" style="width:100%;max-width:420px;min-width:0;box-sizing:border-box" placeholder="All bundles" autocomplete="off" aria-describedby="wicket-mship-bundle-resync-ids-help">
-          <p class="description" id="wicket-mship-bundle-resync-ids-help">Bundle post IDs, separated by commas, up to <?php echo (int) Bundle_Member_Resync::MAX_IDS; ?>. Leave empty to check every bundle.</p>
-        </div>
 
-        <strong>Status</strong>
-        <div>
-          <?php $last_runs = get_option( Bundle_Member_Resync::LAST_RUNS_OPTION, [] ); ?>
-          <?php foreach ( [ 'check' => 'Last check', 'resync' => 'Last resync' ] as $mode => $label ) : ?>
-            <?php $run = is_array( $last_runs ) ? ( $last_runs[ $mode ] ?? null ) : null; ?>
-            <?php echo esc_html( $label ); ?>:
-            <?php if ( empty( $run['started'] ) ) : ?>
-              Never run
-            <?php else : ?>
-              <?php
-              $parts = [ Utilities::format_mdp_date( 'Y-m-d H:i', (int) $run['started'] ) ];
-              $parts[] = empty( $run['bundle_ids'] ) ? 'all bundles' : count( $run['bundle_ids'] ) . ' bundle(s)';
-              if ( empty( $run['finished'] ) ) {
-                // Unfinished with nothing queued means a batch died (timeout, out of memory) and the chain stopped.
-                $queued  = as_has_scheduled_action( Bundle_Member_Resync::HOOK, [ 'mode' => $mode ], 'wicket-memberships' );
-                $parts[] = ( $queued ? 'in progress: ' : 'stopped before finishing: ' ) . (int) ( $run['processed'] ?? 0 ) . ' of ' . (int) ( $run['total'] ?? 0 ) . ' members';
-              } else {
-                $verb    = 'check' === $mode ? 'would change' : 'changed';
-                $parts[] = (int) ( $run['changed'] ?? 0 ) . ' ' . $verb . ', ' . (int) ( $run['failed'] ?? 0 ) . ' failed';
-              }
-              if ( ! empty( $run['broken_link'] ) ) {
-                $parts[] = (int) $run['broken_link'] . ' with a broken MDP link';
-              }
-              echo esc_html( implode( ' · ', $parts ) );
-              ?>
-              · <a href="<?php echo esc_url( Bundle_Member_Resync::get_log_url( (string) ( $run['source'] ?? '' ) ) ); ?>">View log</a>
-            <?php endif; ?>
-            <br>
-          <?php endforeach; ?>
-          <a href="<?php echo esc_url( add_query_arg( [ 'page' => 'action-scheduler', 's' => 'wicket_bundle_resync_members_batch' ], admin_url( 'tools.php' ) ) ); ?>">View runs in Scheduled Actions</a>
-          · <code title="Action Scheduler hook">wicket_bundle_resync_members_batch</code>
-        </div>
-      </div>
+    <table class="form-table" role="presentation">
+      <tbody>
+        <tr>
+          <th scope="row"><label for="wicket-mship-bundle-resync-ids">Bundles</label></th>
+          <td>
+            <input type="text" id="wicket-mship-bundle-resync-ids" class="regular-text" form="wicket-mship-bundle-resync-form" name="wicket_mship_bundle_resync_ids" placeholder="All bundles" autocomplete="off" aria-describedby="wicket-mship-bundle-resync-ids-help">
+            <p class="description" id="wicket-mship-bundle-resync-ids-help">Bundle post IDs, separated by commas, up to <?php echo (int) Bundle_Member_Resync::MAX_IDS; ?>. Leave empty to check every bundle.</p>
+          </td>
+        </tr>
+        <tr>
+          <th scope="row">Status</th>
+          <td>
+            <?php $last_runs = get_option( Bundle_Member_Resync::LAST_RUNS_OPTION, [] ); ?>
+            <?php foreach ( [ 'check' => 'Last dry run', 'resync' => 'Last resync' ] as $mode => $label ) : ?>
+              <?php $run = is_array( $last_runs ) ? ( $last_runs[ $mode ] ?? null ) : null; ?>
+              <?php echo esc_html( $label ); ?>:
+              <?php if ( empty( $run['started'] ) ) : ?>
+                Never run
+              <?php else : ?>
+                <?php
+                $parts = [ Utilities::format_mdp_date( 'Y-m-d H:i', (int) $run['started'] ) ];
+                $parts[] = empty( $run['bundle_ids'] ) ? 'all bundles' : count( $run['bundle_ids'] ) . ' bundle(s)';
+                if ( empty( $run['finished'] ) ) {
+                  // Unfinished with nothing queued means a batch died (timeout, out of memory) and the chain stopped.
+                  $queued  = as_has_scheduled_action( Bundle_Member_Resync::HOOK, [ 'mode' => $mode ], 'wicket-memberships' );
+                  $parts[] = ( $queued ? 'in progress: ' : 'stopped before finishing: ' ) . (int) ( $run['processed'] ?? 0 ) . ' of ' . (int) ( $run['total'] ?? 0 ) . ' members';
+                } else {
+                  $verb    = 'check' === $mode ? 'would change' : 'changed';
+                  $parts[] = (int) ( $run['changed'] ?? 0 ) . ' ' . $verb . ', ' . (int) ( $run['failed'] ?? 0 ) . ' failed';
+                }
+                if ( ! empty( $run['broken_link'] ) ) {
+                  $parts[] = (int) $run['broken_link'] . ' with a broken MDP link';
+                }
+                echo esc_html( implode( ' · ', $parts ) );
+                ?>
+                · <a href="<?php echo esc_url( Bundle_Member_Resync::get_log_url( (string) ( $run['source'] ?? '' ) ) ); ?>">View log</a>
+              <?php endif; ?>
+              <br>
+            <?php endforeach; ?>
+            <a href="<?php echo esc_url( add_query_arg( [ 'page' => 'action-scheduler', 's' => 'wicket_bundle_resync_members_batch' ], admin_url( 'tools.php' ) ) ); ?>">View runs in Scheduled Actions</a>
+            · <code title="Action Scheduler hook">wicket_bundle_resync_members_batch</code>
+          </td>
+        </tr>
+      </tbody>
+    </table>
 
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;padding-top:16px;border-top:1px solid #c3c4c7">
-        <button type="submit" class="button button-primary" form="wicket-mship-bundle-resync-form" name="wicket_mship_bundle_resync_mode" value="check">Check Only</button>
-        <button type="submit" class="button button-secondary" form="wicket-mship-bundle-resync-form" name="wicket_mship_bundle_resync_mode" value="resync" onclick="return confirm(<?php echo esc_attr( wp_json_encode( 'Updates status, dates and grace period on bundle members, and pushes them to MDP. Continue?' ) ); ?>);">Resync</button>
-        <span class="description" style="align-self:center">Check Only writes nothing. Resync changes WordPress and MDP.</span>
-      </div>
-    </div>
+    <?php self::open_tool_actions(); ?>
+      <button type="submit" class="button button-primary" form="wicket-mship-bundle-resync-form" name="wicket_mship_bundle_resync_mode" value="check" title="Runs a simulation without changing any data.">Dry Run</button>
+      <button type="submit" class="button button-secondary" form="wicket-mship-bundle-resync-form" name="wicket_mship_bundle_resync_mode" value="resync" title="Realigns bundle members with their bundle. Changes data in WordPress and MDP." onclick="return confirm(<?php echo esc_attr( wp_json_encode( 'Updates status, dates and grace period on bundle members, and pushes them to MDP. Continue?' ) ); ?>);">Resync</button>
+    <?php self::close_tool_actions( 'Dry Run writes nothing. Resync changes WordPress and MDP.' ); ?>
     <?php
     Settings_Page::render_accordion( 'wicket-mship-bundle-resync', 'What Bundle Member Resync checks', [ __CLASS__, 'render_bundle_resync_details' ] );
+    self::close_tool_panel();
   }
 
   /**
@@ -221,23 +227,16 @@ class Settings_Tools {
     };
     ?>
       <p><strong>What is synced</strong> from the bundle to each member</p>
-      <table class="widefat striped" style="max-width:990px">
-        <?php // td, not th: the settings page's .form-table th styles would leak into this nested table. ?>
-        <colgroup>
-          <col style="width:22%">
-          <col style="width:13%">
-          <col style="width:13%">
-          <col>
-        </colgroup>
+      <table class="widefat striped">
         <thead>
-          <tr><td><strong>Field</strong></td><td style="text-align:center"><strong>WordPress</strong></td><td style="text-align:center"><strong>MDP</strong></td><td><strong>Notes</strong></td></tr>
+          <tr><td><strong>Field</strong></td><td><strong>WordPress</strong></td><td><strong>MDP</strong></td><td><strong>Notes</strong></td></tr>
         </thead>
         <tbody>
           <?php foreach ( $synced as $field => [ $wordpress, $mdp, $note ] ) : ?>
             <tr>
               <td><strong><?php echo esc_html( $field ); ?></strong></td>
-              <td style="text-align:center"><?php echo $mark( $wordpress ); ?></td>
-              <td style="text-align:center"><?php echo $mark( $mdp ); ?></td>
+              <td><?php echo $mark( $wordpress ); ?></td>
+              <td><?php echo $mark( $mdp ); ?></td>
               <td><?php echo esc_html( $note ); ?></td>
             </tr>
           <?php endforeach; ?>
@@ -245,35 +244,28 @@ class Settings_Tools {
       </table>
 
       <p><strong>Who is included</strong></p>
-      <table class="widefat striped" style="max-width:990px">
-        <colgroup>
-          <col style="width:28%">
-          <col style="width:12%">
-          <col style="width:12%">
-          <col style="width:12%">
-          <col>
-        </colgroup>
+      <table class="widefat striped">
         <thead>
-          <tr><td><strong>Record</strong></td><td><strong>Status</strong></td><td style="text-align:center"><strong>WordPress</strong></td><td style="text-align:center"><strong>MDP</strong></td><td><strong>Notes</strong></td></tr>
+          <tr><td><strong>Record</strong></td><td><strong>Status</strong></td><td><strong>WordPress</strong></td><td><strong>MDP</strong></td><td><strong>Notes</strong></td></tr>
         </thead>
         <tbody>
           <?php foreach ( $included as $record => [ $is_included, $wordpress, $mdp, $note ] ) : ?>
             <tr>
               <td><strong><?php echo esc_html( $record ); ?></strong></td>
               <td><?php echo $is_included ? 'Included' : 'Skipped'; ?></td>
-              <td style="text-align:center"><?php echo $mark( $wordpress ); ?></td>
-              <td style="text-align:center"><?php echo $mark( $mdp ); ?></td>
+              <td><?php echo $mark( $wordpress ); ?></td>
+              <td><?php echo $mark( $mdp ); ?></td>
               <td><?php echo esc_html( $note ); ?></td>
             </tr>
           <?php endforeach; ?>
         </tbody>
       </table>
-      <p>Runs in the background through Action Scheduler, at most <?php echo (int) Bundle_Member_Resync::BATCH_SIZE; ?> members per batch. Each run writes its own log to WooCommerce &gt; Status &gt; Logs, by post ID: <code>wicket-membership-bundle-check-…</code> for Check Only and <code>wicket-membership-bundle-resync-…</code> for Resync. The Status row links to the latest of each.</p>
+      <p>Runs in the background through Action Scheduler, at most <?php echo (int) Bundle_Member_Resync::BATCH_SIZE; ?> members per batch. Each run writes its own log to WooCommerce &gt; Status &gt; Logs, by post ID: <code>wicket-membership-bundle-check-…</code> for a Dry Run and <code>wicket-membership-bundle-resync-…</code> for Resync. The Status row links to the latest of each.</p>
     <?php
   }
 
   /**
-   * Handle the Check Only / Resync buttons: verify the request, validate target IDs, and report back.
+   * Handle the Dry Run / Resync buttons: verify the request, validate target IDs, and report back.
    *
    * @return void  Redirects back to the Tools tab.
    */
@@ -310,7 +302,7 @@ class Settings_Tools {
         $notice = [ 'type' => 'error', 'message' => $queued->get_error_message() ];
       } else {
         $target  = empty( $valid ) ? 'all bundles' : count( $valid ) . ' bundle(s): ' . implode( ', ', $valid );
-        $message = sprintf( '%s started for %s. It runs in the background; progress shows under Status.', $dry_run ? 'Check Only' : 'Resync', $target );
+        $message = sprintf( '%s started for %s. It runs in the background; progress shows under Status.', $dry_run ? 'Dry Run' : 'Resync', $target );
         if ( $rejected ) {
           $message .= ' Ignored, not membership bundles or in the trash: ' . implode( ', ', $rejected ) . '.';
         }
