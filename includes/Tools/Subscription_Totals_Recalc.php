@@ -96,12 +96,26 @@ class Subscription_Totals_Recalc {
   /**
    * IDs of the subscriptions a run would include, lowest ID first, with the limit applied.
    *
-   * The one query behind Preview, the CSV and the run, so they cannot disagree.
+   * Preview, the CSV and the run all use find_matches(), so they cannot disagree.
    *
    * @param array $options  Options from parse_request().
    * @return int[]
    */
   public static function find_ids( array $options ): array {
+    return array_keys( self::find_matches( $options ) );
+  }
+
+  /**
+   * The subscriptions a run would include, lowest ID first, with the facts that Preview sorts by.
+   *
+   * WooCommerce's query narrows by IDs, status and created date. The existing-total filter and the limit run
+   * here in PHP, because WooCommerce's total filter is not the same on every order storage and version. The
+   * limit is applied after the total filter, so it takes the lowest IDs that match.
+   *
+   * @param array $options  Options from parse_request().
+   * @return array<int, array{total: float, created: int}>  Keyed by subscription ID.
+   */
+  public static function find_matches( array $options ): array {
     if ( ! self::is_available() ) {
       return [];
     }
@@ -109,7 +123,7 @@ class Subscription_Totals_Recalc {
     $args = [
       'type'    => 'shop_subscription',
       'status'  => $options['statuses'] ?: array_keys( self::get_status_choices() ),
-      'limit'   => $options['limit'] > 0 ? $options['limit'] : -1,
+      'limit'   => -1,
       'orderby' => 'ID',
       'order'   => 'ASC',
       'return'  => 'ids',
@@ -118,15 +132,73 @@ class Subscription_Totals_Recalc {
     if ( $options['ids'] ) {
       $args['post__in'] = $options['ids'];
     }
-    if ( 'zero' === $options['existing'] ) {
-      $args['total'] = [ 'value' => 0, 'operator' => '<=' ];
-    }
     $created = self::created_range( $options );
     if ( $created ) {
       $args['date_created'] = $created;
     }
 
-    return array_map( 'intval', wc_get_orders( $args ) );
+    $ids = array_map( 'intval', wc_get_orders( $args ) );
+    sort( $ids );
+
+    $matches = [];
+    foreach ( self::read_facts( $ids ) as $id => $facts ) {
+      if ( 'zero' === $options['existing'] && $facts['total'] > 0 ) {
+        continue;
+      }
+      $matches[ $id ] = $facts;
+      if ( $options['limit'] > 0 && count( $matches ) >= $options['limit'] ) {
+        break;
+      }
+    }
+
+    return $matches;
+  }
+
+  /**
+   * Read each subscription's stored total and created time in bulk.
+   *
+   * One query for each chunk of IDs, on whichever order storage the site uses. It is much faster than loading
+   * every subscription, which matters because Preview reads the whole matching set on each page. An ID that the
+   * query does not return is loaded through WooCommerce, so no subscription is dropped.
+   *
+   * @param int[] $ids  Subscription IDs, lowest first.
+   * @return array<int, array{total: float, created: int}>  In the order of $ids.
+   */
+  private static function read_facts( array $ids ): array {
+    global $wpdb;
+
+    $found = [];
+    $hpos  = class_exists( \Automattic\WooCommerce\Utilities\OrderUtil::class ) && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+
+    foreach ( array_chunk( $ids, 500 ) as $chunk ) {
+      $in = implode( ',', array_map( 'intval', $chunk ) );
+      if ( $hpos ) {
+        $rows = $wpdb->get_results( "SELECT id, total_amount AS total, date_created_gmt AS created FROM {$wpdb->prefix}wc_orders WHERE id IN ({$in})" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integers only.
+      } else {
+        $rows = $wpdb->get_results( "SELECT p.ID AS id, m.meta_value AS total, p.post_date_gmt AS created FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_order_total' WHERE p.ID IN ({$in})" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integers only.
+      }
+      foreach ( (array) $rows as $row ) {
+        $found[ (int) $row->id ] = [
+          'total'   => (float) $row->total,
+          'created' => $row->created && '0000-00-00 00:00:00' !== $row->created ? (int) strtotime( $row->created . ' UTC' ) : 0,
+        ];
+      }
+    }
+
+    $facts = [];
+    foreach ( $ids as $id ) {
+      if ( isset( $found[ $id ] ) ) {
+        $facts[ $id ] = $found[ $id ];
+        continue;
+      }
+      $order = wc_get_order( $id );
+      if ( $order ) {
+        $date          = $order->get_date_created();
+        $facts[ $id ]  = [ 'total' => (float) $order->get_total(), 'created' => $date ? $date->getTimestamp() : 0 ];
+      }
+    }
+
+    return $facts;
   }
 
   /**
@@ -166,10 +238,10 @@ class Subscription_Totals_Recalc {
   public static function preview( array $options, int $page = 1, string $orderby = 'id', string $order = 'asc', int $per_page = self::PREVIEW_PER_PAGE ): array {
     [ $orderby, $order ] = self::parse_sort( $orderby, $order );
 
-    $ids   = self::find_ids( $options );
-    $total = count( $ids );
-    $pages = max( 1, (int) ceil( $total / $per_page ) );
-    $page  = min( max( 1, $page ), $pages );
+    $matches = self::find_matches( $options );
+    $total   = count( $matches );
+    $pages   = max( 1, (int) ceil( $total / $per_page ) );
+    $page    = min( max( 1, $page ), $pages );
 
     return [
       'total'     => $total,
@@ -180,7 +252,7 @@ class Subscription_Totals_Recalc {
       'orderby'   => $orderby,
       'order'     => $order,
       'filters'   => self::describe_filters( $options ),
-      'rows'      => self::rows( self::sorted_page_ids( $ids, $orderby, $order, $page, $per_page ) ),
+      'rows'      => self::rows( self::sorted_page_ids( $matches, $orderby, $order, $page, $per_page ) ),
     ];
   }
 
@@ -195,10 +267,10 @@ class Subscription_Totals_Recalc {
   public static function preview_all_rows( array $options, string $orderby = 'id', string $order = 'asc' ): \Generator {
     [ $orderby, $order ] = self::parse_sort( $orderby, $order );
 
-    $ids   = self::find_ids( $options );
-    $pages = max( 1, (int) ceil( count( $ids ) / 200 ) );
+    $matches = self::find_matches( $options );
+    $pages   = max( 1, (int) ceil( count( $matches ) / 200 ) );
     for ( $page = 1; $page <= $pages; $page++ ) {
-      yield from self::rows( self::sorted_page_ids( $ids, $orderby, $order, $page, 200 ) );
+      yield from self::rows( self::sorted_page_ids( $matches, $orderby, $order, $page, 200 ) );
     }
   }
 
@@ -217,58 +289,44 @@ class Subscription_Totals_Recalc {
   }
 
   /**
-   * One page of an already chosen set of subscription IDs, in the requested order.
+   * One page of an already chosen set of subscriptions, in the requested order.
    *
-   * Created date and total use WooCommerce's own sort, so subscriptions that share a created second or a total
-   * are ordered by the database. Status is sorted here, by the status label.
+   * Every column is sorted here in PHP, from the facts already read, so the order does not depend on the order
+   * storage or on how the database breaks ties. Subscriptions with an equal value keep the lowest ID first.
+   * Status is sorted by its label.
    *
-   * @param int[]  $ids       The matching IDs, lowest first.
-   * @param string $orderby   One of PREVIEW_SORTABLE.
-   * @param string $order     'asc' or 'desc'.
-   * @param int    $page      Page number, starting at 1.
-   * @param int    $per_page  Rows per page.
+   * @param array<int, array{total: float, created: int}> $matches   The matching subscriptions, lowest ID first.
+   * @param string                                         $orderby   One of PREVIEW_SORTABLE.
+   * @param string                                         $order     'asc' or 'desc'.
+   * @param int                                            $page      Page number, starting at 1.
+   * @param int                                            $per_page  Rows per page.
    * @return int[]
    */
-  private static function sorted_page_ids( array $ids, string $orderby, string $order, int $page, int $per_page ): array {
-    if ( 'id' === $orderby ) {
-      $ids = 'desc' === $order ? array_reverse( $ids ) : $ids;
-
-      return array_slice( $ids, ( $page - 1 ) * $per_page, $per_page );
-    }
+  private static function sorted_page_ids( array $matches, string $orderby, string $order, int $page, int $per_page ): array {
+    $ids = array_keys( $matches );
     if ( ! $ids ) {
       return [];
     }
 
-    // WooCommerce has no status sort, so group by status in PHP. One query for each status keeps it working for
-    // both order storages, and the IDs stay lowest first inside a status.
     if ( 'status' === $orderby ) {
-      $statuses = self::get_status_choices();
-      $groups   = [];
-      foreach ( $statuses as $slug => $label ) {
+      // WooCommerce has no status sort, so group by status. One query for each status keeps it working for both order storages.
+      $groups = [];
+      foreach ( self::get_status_choices() as $slug => $label ) {
         $found = wc_get_orders( [ 'type' => 'shop_subscription', 'status' => [ $slug ], 'post__in' => $ids, 'limit' => -1, 'orderby' => 'ID', 'order' => 'ASC', 'return' => 'ids' ] );
         if ( $found ) {
           $groups[ $label ] = array_map( 'intval', $found );
         }
       }
       ksort( $groups, SORT_NATURAL | SORT_FLAG_CASE );
-      $sorted = $groups ? array_merge( ...array_values( $groups ) ) : [];
-      $sorted = 'desc' === $order ? array_reverse( $sorted ) : $sorted;
-
-      return array_slice( $sorted, ( $page - 1 ) * $per_page, $per_page );
+      $ids = $groups ? array_merge( ...array_values( $groups ) ) : [];
+    } elseif ( 'total' === $orderby || 'created' === $orderby ) {
+      $key = $orderby;
+      usort( $ids, fn( $a, $b ) => ( $matches[ $a ][ $key ] <=> $matches[ $b ][ $key ] ) ?: ( $a <=> $b ) );
     }
 
-    $map = [ 'created' => 'date', 'total' => 'total' ];
+    $ids = 'desc' === $order ? array_reverse( $ids ) : $ids;
 
-    return array_map( 'intval', wc_get_orders( [
-      'type'     => 'shop_subscription',
-      'status'   => array_keys( self::get_status_choices() ),
-      'post__in' => $ids,
-      'orderby'  => $map[ $orderby ],
-      'order'    => strtoupper( $order ),
-      'limit'    => $per_page,
-      'page'     => $page,
-      'return'   => 'ids',
-    ] ) );
+    return array_slice( $ids, ( $page - 1 ) * $per_page, $per_page );
   }
 
   /**
@@ -391,12 +449,33 @@ class Subscription_Totals_Recalc {
           throw new \RuntimeException( 'subscription not found' );
         }
 
-        $result = self::evaluate( $subscription, $options );
+        if ( $dry_run ) {
+          // A prediction, including the skip rules. Nothing is saved, so no save hook runs.
+          $result = self::evaluate( $subscription, $options );
+          $reason = 'skip' === $result['outcome'] ? $result['reason'] : null;
+        } else {
+          $reason = self::skip_reason( $subscription, $options );
+        }
 
-        if ( 'skip' === $result['outcome'] ) {
+        if ( null !== $reason ) {
           $run['skipped']++;
-          self::log( $run['source'], sprintf( 'Skipped #%d: %s.', $subscription_id, $result['reason'] ) );
+          self::log( $run['source'], sprintf( 'Skipped #%d: %s.', $subscription_id, $reason ) );
           continue;
+        }
+
+        if ( ! $dry_run ) {
+          // Save with WooCommerce's own calculation, then read back what was saved. The log and the note hold the saved
+          // values, not a prediction, and a prediction never decides whether to save.
+          $before = self::stored_values( $subscription );
+          self::apply( $subscription, $options );
+          $saved  = self::stored_values( self::reload( $subscription_id ) );
+          $result = [
+            'outcome'   => $before === $saved ? 'unchanged' : 'change',
+            'old_total' => $before['total'],
+            'new_total' => $saved['total'],
+            'old_tax'   => $before['tax'],
+            'new_tax'   => $saved['tax'],
+          ];
         }
 
         if ( 'unchanged' === $result['outcome'] ) {
@@ -406,9 +485,8 @@ class Subscription_Totals_Recalc {
         }
 
         if ( ! $dry_run ) {
-          self::apply( $subscription, $options );
           // After the save succeeded, so a failed save never leaves a note saying it worked. A private note: no email.
-          $subscription->add_order_note( sprintf(
+          self::reload( $subscription_id )->add_order_note( sprintf(
             'Total recalculated by the Subscription Totals Recalculation tool: total %s → %s, tax %s → %s. Taxes were %s. Run: %s.',
             $result['old_total'],
             $result['new_total'],
@@ -462,7 +540,32 @@ class Subscription_Totals_Recalc {
   }
 
   /**
-   * Decide what a run does to one subscription, without writing anything.
+   * Why a subscription is left out of a run, or null when it is included.
+   *
+   * @param \WC_Subscription $subscription  The subscription.
+   * @param array            $options       Options from parse_request().
+   * @return string|null  The reason for the log, or null to include it.
+   */
+  public static function skip_reason( \WC_Subscription $subscription, array $options ): ?string {
+    if ( 'skip' === $options['unpaid'] ) {
+      $unpaid = self::unpaid_renewal_order_id( $subscription );
+      if ( $unpaid ) {
+        return 'unpaid renewal order #' . $unpaid;
+      }
+    }
+
+    if ( $options['taxes'] && 'skip' === $options['no_billing'] && self::lacks_tax_address( $subscription ) ) {
+      return 'no country or state on the tax address';
+    }
+
+    return null;
+  }
+
+  /**
+   * Predict what a run does to one subscription, without writing anything. Dry Run reports this.
+   *
+   * It is a prediction. Recalculate Totals does not use it: that run saves with WooCommerce's own calculation and
+   * logs the values that were saved.
    *
    * @param \WC_Subscription $subscription  The subscription.
    * @param array            $options       Options from parse_request().
@@ -480,22 +583,14 @@ class Subscription_Totals_Recalc {
       'new_tax'   => '',
     ];
 
-    if ( 'skip' === $options['unpaid'] ) {
-      $unpaid = self::unpaid_renewal_order_id( $subscription );
-      if ( $unpaid ) {
-        return [ 'outcome' => 'skip', 'reason' => 'unpaid renewal order #' . $unpaid ] + $result;
-      }
+    $reason = self::skip_reason( $subscription, $options );
+    if ( null !== $reason ) {
+      return [ 'outcome' => 'skip', 'reason' => $reason ] + $result;
     }
 
-    $location = null;
-    if ( $options['taxes'] && self::lacks_tax_address( $subscription ) ) {
-      if ( 'skip' === $options['no_billing'] ) {
-        return [ 'outcome' => 'skip', 'reason' => 'no country or state on the tax address' ] + $result;
-      }
-      $location = self::store_location();
-    }
-
-    $new = self::compute_totals( $subscription, $options['taxes'], $location );
+    // Only reached for the store address choice, since skip_reason() left out the rest.
+    $location = ( $options['taxes'] && self::lacks_tax_address( $subscription ) ) ? self::store_location() : null;
+    $new      = self::compute_totals( $subscription, $options['taxes'], $location );
 
     $result['new_total'] = wc_format_decimal( $new['total'], $decimals );
     $result['new_tax']   = wc_format_decimal( $new['tax'], $decimals );
@@ -505,11 +600,46 @@ class Subscription_Totals_Recalc {
   }
 
   /**
-   * Work out a subscription's new total and tax in memory, the way WC_Order::calculate_totals() does, without saving.
+   * A subscription's stored total and tax, as two-decimal strings.
    *
-   * Sums the stored line items, fees and shipping. With taxes on, works tax out again from the location and each
-   * item's tax class, as WooCommerce does; with taxes off, keeps the stored tax. Tests compare this with the real
-   * calculate_totals() so the two cannot drift.
+   * @param \WC_Subscription $subscription  The subscription.
+   * @return array{total: string, tax: string}
+   */
+  private static function stored_values( \WC_Subscription $subscription ): array {
+    $decimals = wc_get_price_decimals();
+
+    return [
+      'total' => wc_format_decimal( $subscription->get_total(), $decimals ),
+      'tax'   => wc_format_decimal( (float) $subscription->get_cart_tax() + (float) $subscription->get_shipping_tax(), $decimals ),
+    ];
+  }
+
+  /**
+   * Load a subscription again from storage, so a value read after a save is the saved value.
+   *
+   * @param int $subscription_id  Subscription ID.
+   * @return \WC_Subscription
+   * @throws \RuntimeException When the subscription no longer exists.
+   */
+  private static function reload( int $subscription_id ): \WC_Subscription {
+    $subscription = wcs_get_subscription( $subscription_id );
+    if ( ! $subscription ) {
+      throw new \RuntimeException( 'subscription not found after saving' );
+    }
+
+    return $subscription;
+  }
+
+  /**
+   * Work out a subscription's new total and tax in memory, the way WC_Abstract_Order::calculate_totals() does, without saving.
+   *
+   * The order-level sums follow calculate_totals() and update_taxes(). The tax on each line, fee and shipping item
+   * comes from WooCommerce's own item code, run on copies of the items so nothing stored changes. That keeps
+   * per-line rounding, shipping rates, tax status, products that no longer exist and negative fees as WooCommerce has
+   * them. With taxes off, the stored tax is kept.
+   *
+   * Dry Run reports this as a prediction. The tests compare it with the real calculate_totals(), and Recalculate
+   * Totals logs the values that were saved.
    *
    * @param \WC_Subscription $subscription  The subscription.
    * @param bool             $with_taxes    True to work tax out again.
@@ -518,45 +648,85 @@ class Subscription_Totals_Recalc {
    */
   public static function compute_totals( \WC_Subscription $subscription, bool $with_taxes, ?array $location = null ): array {
     $decimals = wc_get_price_decimals();
-    $net      = 0.0;
-    $tax      = 0.0;
+    $round    = [ \Automattic\WooCommerce\Utilities\NumberUtil::class, 'round' ];
 
-    foreach ( $subscription->get_items( [ 'line_item', 'fee', 'shipping' ] ) as $item ) {
-      $net += (float) $item->get_total();
+    // Copies, so WooCommerce's item code can set taxes and clamp fees without touching the stored items.
+    $lines    = array_map( fn( $item ) => clone $item, array_values( $subscription->get_items( 'line_item' ) ) );
+    $fees     = array_map( fn( $item ) => clone $item, array_values( $subscription->get_items( 'fee' ) ) );
+    $shipping = array_map( fn( $item ) => clone $item, array_values( $subscription->get_items( 'shipping' ) ) );
+
+    $cart_total = (float) wc_remove_number_precision(
+      \WC_Order::get_rounded_items_total( array_map( fn( $item ) => wc_add_number_precision( (float) $item->get_total(), false ), $lines ) )
+    );
+
+    $shipping_total = 0.0;
+    foreach ( $shipping as $item ) {
+      $shipping_total += $round( (float) $item->get_total(), $decimals );
     }
 
-    if ( ! $with_taxes ) {
-      $tax = (float) $subscription->get_cart_tax() + (float) $subscription->get_shipping_tax();
-    } elseif ( wc_tax_enabled() && 'yes' !== $subscription->get_meta( 'is_vat_exempt' ) ) {
-      $location       = $location ?? $subscription->get_taxable_location();
-      $per_rate       = [];
-      $ship_tax_class = self::shipping_tax_class( $subscription );
-
-      foreach ( $subscription->get_items( [ 'line_item', 'fee', 'shipping' ] ) as $item ) {
-        $class = null;
-        if ( $item instanceof \WC_Order_Item_Product ) {
-          $product = $item->get_product();
-          $class   = ( $product && 'taxable' === $product->get_tax_status() ) ? $item->get_tax_class() : null;
-        } elseif ( $item instanceof \WC_Order_Item_Fee ) {
-          $class = 'taxable' === $item->get_tax_status() ? $item->get_tax_class() : null;
-        } elseif ( $item instanceof \WC_Order_Item_Shipping ) {
-          $class = false === $ship_tax_class ? null : $ship_tax_class;
-        }
-        if ( null === $class ) {
-          continue;
-        }
-
-        $rates = \WC_Tax::find_rates( array_merge( $location, [ 'tax_class' => $class ] ) );
-        foreach ( \WC_Tax::calc_tax( (float) $item->get_total(), $rates, false ) as $rate_id => $amount ) {
-          $per_rate[ $rate_id ] = ( $per_rate[ $rate_id ] ?? 0 ) + $amount;
+    // A negative fee cannot take more than the rest of the order.
+    $fees_total = 0.0;
+    foreach ( $fees as $item ) {
+      $fee_total = (float) $item->get_total();
+      if ( 0 > $fee_total ) {
+        $max_discount = $round( $cart_total + $fees_total + $shipping_total, $decimals ) * -1;
+        if ( $fee_total < $max_discount && 0 > $max_discount ) {
+          $item->set_total( $max_discount );
         }
       }
-      foreach ( $per_rate as $amount ) {
-        $tax += wc_round_tax_total( $amount );
+      $fees_total += (float) $item->get_total();
+    }
+
+    if ( $with_taxes ) {
+      [ $cart_tax, $shipping_tax ] = self::taxes_for_items( $subscription, $lines, $fees, $shipping, $location ?? $subscription->get_taxable_location() );
+    } else {
+      $cart_tax     = (float) $subscription->get_cart_tax();
+      $shipping_tax = (float) $subscription->get_shipping_tax();
+    }
+
+    return [
+      'total' => (float) $round( $cart_total + $fees_total + $shipping_total + $cart_tax + $shipping_tax, $decimals ),
+      'tax'   => (float) $round( $cart_tax + $shipping_tax, $decimals ),
+    ];
+  }
+
+  /**
+   * Cart tax and shipping tax for copies of a subscription's items, as WC_Abstract_Order::calculate_taxes() and update_taxes() sum them.
+   *
+   * @param \WC_Subscription $subscription  The subscription.
+   * @param \WC_Order_Item[] $lines         Copies of the line items.
+   * @param \WC_Order_Item[] $fees          Copies of the fee items.
+   * @param \WC_Order_Item[] $shipping      Copies of the shipping items.
+   * @param array            $location      Country, state, postcode and city to tax by.
+   * @return array{0: float, 1: float}  Cart tax and shipping tax.
+   */
+  private static function taxes_for_items( \WC_Subscription $subscription, array $lines, array $fees, array $shipping, array $location ): array {
+    $exempt         = (bool) apply_filters( 'woocommerce_order_is_vat_exempt', 'yes' === $subscription->get_meta( 'is_vat_exempt' ), $subscription );
+    $ship_tax_class = self::shipping_tax_class( $subscription );
+    $round_at_total = 'yes' === get_option( 'woocommerce_tax_round_at_subtotal' );
+
+    foreach ( array_merge( $lines, $fees ) as $item ) {
+      $exempt ? $item->set_taxes( false ) : $item->calculate_taxes( $location );
+    }
+    foreach ( $shipping as $item ) {
+      ( false !== $ship_tax_class && ! $exempt ) ? $item->calculate_taxes( array_merge( $location, [ 'tax_class' => $ship_tax_class ] ) ) : $item->set_taxes( false );
+    }
+
+    $cart_tax = 0.0;
+    foreach ( array_merge( $lines, $fees ) as $item ) {
+      foreach ( $item->get_taxes()['total'] ?? [] as $tax ) {
+        $cart_tax += (float) ( $round_at_total ? $tax : wc_round_tax_total( $tax, null ) );
       }
     }
 
-    return [ 'total' => round( $net + $tax, $decimals ), 'tax' => round( $tax, $decimals ) ];
+    $shipping_tax = 0.0;
+    foreach ( $shipping as $item ) {
+      foreach ( $item->get_taxes()['total'] ?? [] as $tax ) {
+        $shipping_tax += $round_at_total ? (float) $tax : wc_round_tax_total( (float) $tax );
+      }
+    }
+
+    return [ $cart_tax, $shipping_tax ];
   }
 
   /**
