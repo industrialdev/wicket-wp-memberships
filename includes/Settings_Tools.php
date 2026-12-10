@@ -20,6 +20,10 @@ use Wicket_Memberships\Tools\Subscription_Totals_Recalc;
  */
 class Settings_Tools {
 
+  /** Anchor ids of the two tool cards, targeted by the links in render_tool_nav(). */
+  const BUNDLE_ANCHOR = 'wicket-mship-tool-bundle-resync';
+  const TOTALS_ANCHOR = 'wicket-mship-tool-totals-recalc';
+
   /** HTML id of the footer form that carries the Subscription Totals Recalculation buttons and nonce. */
   const TOTALS_RECALC_FORM_ID = 'wicket-mship-totals-recalc-form';
 
@@ -55,11 +59,41 @@ class Settings_Tools {
    * which replaces the card's 520px default and matches the width of the controls and the help panel inside.
    * Pair with close_tool_panel().
    *
-   * @param string $title  Tool name shown as the card heading.
+   * @param string $title   Tool name shown as the card heading.
+   * @param string $anchor  HTML id for the card, so the tool nav can link to it.
    * @return void
    */
-  private static function open_tool_panel( string $title ): void {
-    echo '<div class="card" style="max-width:990px"><h2 class="title">' . esc_html( $title ) . '</h2>';
+  private static function open_tool_panel( string $title, string $anchor = '' ): void {
+    // scroll-margin keeps the card clear of the fixed admin bar when a link in the tool nav jumps to it.
+    echo '<div class="card"' . ( $anchor ? ' id="' . esc_attr( $anchor ) . '"' : '' ) . ' style="max-width:990px;scroll-margin-top:48px"><h2 class="title">' . esc_html( $title ) . '</h2>';
+  }
+
+  /**
+   * Echo the row of links at the top of the Tools tab, one for each tool that is shown, each jumping to its card.
+   *
+   * Registered as the first Tools section. A tool that is not available (bundles off, WooCommerce Subscriptions
+   * inactive) gets no link, and the row prints nothing when fewer than two tools are shown.
+   *
+   * @return void
+   */
+  public static function render_tool_nav(): void {
+    $links = [];
+    if ( ! empty( $_ENV['WICKET_MSHIP_ENABLE_BUNDLES'] ) ) {
+      $links[ self::BUNDLE_ANCHOR ] = 'Bundle Member Resync';
+    }
+    if ( Subscription_Totals_Recalc::is_available() ) {
+      $links[ self::TOTALS_ANCHOR ] = 'Subscription Totals Recalculation';
+    }
+    if ( count( $links ) < 2 ) {
+      return;
+    }
+
+    // Left-aligned links with a "|" between them, and room above and below.
+    $items = [];
+    foreach ( $links as $anchor => $label ) {
+      $items[] = '<a href="#' . esc_attr( $anchor ) . '">' . esc_html( $label ) . '</a>';
+    }
+    echo '<nav aria-label="Tools" style="max-width:990px;margin:24px 0">' . implode( ' <span aria-hidden="true" style="color:#c3c4c7;margin:0 12px">|</span> ', $items ) . '</nav>';
   }
 
   /**
@@ -105,7 +139,7 @@ class Settings_Tools {
    * @return void
    */
   public static function render_bundle_resync_section() {
-    self::open_tool_panel( 'Bundle Member Resync' );
+    self::open_tool_panel( 'Bundle Member Resync', self::BUNDLE_ANCHOR );
 
     if ( empty( $_ENV['WICKET_MSHIP_ENABLE_BUNDLES'] ) ) {
       echo '<p class="description">Available when Membership Bundles are enabled.</p>';
@@ -355,7 +389,7 @@ class Settings_Tools {
       <?php
     } );
     ?>
-    <?php self::open_tool_panel( 'Subscription Totals Recalculation' ); ?>
+    <?php self::open_tool_panel( 'Subscription Totals Recalculation', self::TOTALS_ANCHOR ); ?>
     <p>Recalculates the stored totals on WooCommerce subscriptions: the tax lines and the order total, from the line items already on the subscription. Renewal orders copy these stored values, so a subscription only changes price on renewal after a recalculation. Dry Run reports what would change without writing anything.</p>
     <p><strong>Use after an import or a tax change:</strong> existing subscriptions do not pick up new tax rates by themselves. Run a Dry Run first and read the log.</p>
     <?php if ( $notice ) : ?>
