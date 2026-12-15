@@ -5,7 +5,10 @@ namespace Wicket_Memberships;
 /**
  * Scheduled Jobs on the settings page: job tables and the manual Run Now triggers.
  *
- * @see Settings  Public entry points that delegate here.
+ * The Tools tab screens live in Settings_Tools. Three Bundle Member Resync methods remain here as deprecated wrappers.
+ *
+ * @see Settings        Public entry points that delegate here.
+ * @see Settings_Tools  The Tools tab.
  * @package Wicket_Memberships
  */
 class Settings_Jobs {
@@ -85,6 +88,39 @@ class Settings_Jobs {
     <p>Tools to run when needed. They do not need a schedule.</p>
     <?php self::render_jobs_table( $tool_rows ); ?>
     <?php
+  }
+
+  /**
+   * Render the Bundle Member Resync section.
+   *
+   * @deprecated Moved to Settings_Tools::render_bundle_resync_section(); kept so existing callers keep working.
+   *
+   * @return void
+   */
+  public static function render_bundle_resync_section() {
+    Settings_Tools::render_bundle_resync_section();
+  }
+
+  /**
+   * Echo the Bundle Member Resync help panel.
+   *
+   * @deprecated Moved to Settings_Tools::render_bundle_resync_details(); kept so existing callers keep working.
+   *
+   * @return void
+   */
+  public static function render_bundle_resync_details() {
+    Settings_Tools::render_bundle_resync_details();
+  }
+
+  /**
+   * Handle the Bundle Member Resync buttons.
+   *
+   * @deprecated Moved to Settings_Tools::handle_bundle_resync_request(); kept so existing callers keep working.
+   *
+   * @return void
+   */
+  public static function handle_bundle_resync_request() {
+    Settings_Tools::handle_bundle_resync_request();
   }
 
   /**

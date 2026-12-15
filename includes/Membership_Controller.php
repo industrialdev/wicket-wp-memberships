@@ -6,6 +6,7 @@ use Wicket_Memberships\Helper;
 use Wicket_Memberships\Utilities;
 use Wicket_Memberships\Membership_Tier;
 use Wicket_Memberships\Membership_Config;
+use Wicket_Memberships\Membership_Bundle;
 use Wicket_Memberships\Autorenew;
 use Wicket_Memberships\Autorenew_Sync;
 
@@ -56,6 +57,27 @@ class Membership_Controller {
   const MEMBERSHIP_CATEGORY_PRIMARY = 'primary';
   const MEMBERSHIP_CATEGORY_SECTION = 'section';
 
+  /**
+   * Unsaved meta key on a cart line's product object marking a prorated first payment.
+   *
+   * @see atlas://plans/feature-configurable-proration.md
+   */
+  const PRORATION_CART_TAG = '_wicket_mship_proration_tag';
+
+  /**
+   * Hidden order line meta recording a prorated first payment, for support and refunds.
+   *
+   * @see atlas://plans/feature-configurable-proration.md
+   */
+  const PRORATION_LINE_META = '_wicket_mship_proration';
+
+  /**
+   * admin-post.php action of the grace-period renewal button.
+   *
+   * @see Membership_Controller::handle_grace_renewal_request()
+   */
+  const GRACE_RENEWAL_ACTION = 'wicket_mship_grace_renewal';
+
   /** True once a membership write has queued the member list cache flush for this request. */
   private static $member_list_cache_stale = false;
 
@@ -91,14 +113,43 @@ class Membership_Controller {
   }
 
   //COLLECT CART ITEM FIELDS ON ADD TO CART
+  /**
+   * Render the debug-only cart id fields on the single product page.
+   *
+   * Diagnostics only: hooked on `woocommerce_before_add_to_cart_button` and registered solely when
+   * `$_ENV['WICKET_MEMBERSHIPS_DEBUG_CART_IDS']` is set, so it never renders in production. Exposes
+   * the cart-carried ids (org, renew, switch) so they can be inspected and overridden by hand.
+   *
+   * @return void
+   */
   function product_add_on() {
     //change to hidden fields and remove 'woocommerce_get_item_data' filter to hide data
     $value = isset( $_REQUEST['org_uuid'] ) ? sanitize_text_field( $_REQUEST['org_uuid'] ) : '';
     echo '<div><label>org_uuid</label><p><input type="text" name="org_uuid" value="' . $value . '"></p></div>';
     $value = isset( $_REQUEST['membership_post_id_renew'] )  && !is_array($_REQUEST['membership_post_id_renew']) ? sanitize_text_field( $_REQUEST['membership_post_id_renew'] ) : '';
     echo '<div><label>membership_post_id_renew</label><p><input type="text" name="membership_post_id_renew" value="' . $value . '"></p></div>';
+    $value = isset( $_REQUEST['membership_post_id_switch'] ) && !is_array($_REQUEST['membership_post_id_switch']) ? sanitize_text_field( $_REQUEST['membership_post_id_switch'] ) : '';
+    echo '<div><label>membership_post_id_switch</label><p><input type="text" name="membership_post_id_switch" value="' . $value . '"></p></div>';
 }
 
+/**
+ * Lift the membership query-string values onto the cart item.
+ *
+ * Filters `woocommerce_add_cart_item_data` (priority 25). Whatever is stored here is copied onto the
+ * order line item by add_order_item_meta() once the order is placed, which is how a member-initiated
+ * renewal or self-serve switch reaches the order-processing pipeline.
+ *
+ * Note `membership_post_id_switch` originates from a client-editable query string; it is NOT
+ * validated here. The authoritative ownership gate lives in the order-based switch trigger
+ * (should_trigger_order_switch()), which runs after payment.
+ *
+ * @param  array $cart_item_meta  Cart item meta being accumulated by WooCommerce.
+ * @param  int   $product_id      WC product id being added to the cart; unused, required by the filter.
+ *
+ * @return array  The cart item meta with any membership ids added.
+ *
+ * @see Membership_Controller::add_order_item_meta() Copies these values onto the order line item.
+ */
 function add_cart_item_data( $cart_item_meta, $product_id ) {
     if ( isset( $_REQUEST ['org_uuid'] ) ) {
       $cart_item_meta[ 'org_uuid' ] = isset( $_REQUEST['org_uuid'] ) ? sanitize_text_field ( $_REQUEST['org_uuid'] ): "" ;
@@ -109,9 +160,28 @@ function add_cart_item_data( $cart_item_meta, $product_id ) {
       $cart_item_meta[ 'membership_post_id_renew' ] = $renew_id;
     }
 
+    // Self-serve switch: the member arrives from the Account Centre callout with the membership they
+    // are replacing in the URL. The !is_array() guard mirrors the renew block — an array-valued query
+    // var would blow up sanitize_text_field().
+    if( isset( $_REQUEST['membership_post_id_switch']) && !is_array($_REQUEST['membership_post_id_switch'])) {
+      $switch_id = sanitize_text_field( $_REQUEST['membership_post_id_switch'] );
+      $cart_item_meta[ 'membership_post_id_switch' ] = $switch_id;
+    }
+
     return $cart_item_meta;
 }
 
+/**
+ * Expose the debug-only cart ids in the cart and checkout item tables.
+ *
+ * Diagnostics only: filters `woocommerce_get_item_data` and is registered solely when
+ * `$_ENV['WICKET_MEMBERSHIPS_DEBUG_CART_IDS']` is set.
+ *
+ * @param  array $other_data  Existing item data rows; unused, this method returns its own set.
+ * @param  array $cart_item   The cart item whose membership ids should be displayed.
+ *
+ * @return array  Rows of { name, display } for each membership id present on the cart item.
+ */
 function get_item_data ( $other_data, $cart_item ) {
     $data = [];
     if(!empty($cart_item['org_uuid'])) {
@@ -120,9 +190,29 @@ function get_item_data ( $other_data, $cart_item ) {
     if(!empty($cart_item['membership_post_id_renew'])) {
       $data[] = array( 'name' => 'membership_post_id_renew', 'display'  => $cart_item['membership_post_id_renew'] );
     }
+    if(!empty($cart_item['membership_post_id_switch'])) {
+      $data[] = array( 'name' => 'membership_post_id_switch', 'display'  => $cart_item['membership_post_id_switch'] );
+    }
     return $data;
 }
 
+  /**
+   * Copy the membership cart-item values onto the order line item.
+   *
+   * Hooked on `woocommerce_add_order_item_meta`. Each value is written under an underscore-prefixed
+   * key so it is hidden from the customer-facing order display. `_membership_post_id_switch` is the
+   * marker the order-based switch trigger reads once the order reaches `processing`.
+   *
+   * Every write is guarded by an empty() check on the existing meta so re-entry (WooCommerce can fire
+   * this more than once for a line) cannot duplicate the values.
+   *
+   * @param  int   $item_id  WC order item id being written to.
+   * @param  mixed $values   The cart item the order line was built from; non-arrays are ignored.
+   *
+   * @return void
+   *
+   * @see Membership_Controller::get_memberships_data_from_subscription_products() Reads `_membership_post_id_switch`.
+   */
   function add_order_item_meta ( $item_id, $values ) {
     if(is_array($values)) {
       if( !empty( $values['org_uuid'] ) && empty( wc_get_order_item_meta( $item_id, '_org_uuid', true ) ) ) {
@@ -134,7 +224,63 @@ function get_item_data ( $other_data, $cart_item ) {
           wc_add_order_item_meta( $item_id, '_membership_post_id_renew', $values['membership_post_id_renew'] );
         }
       }
+
+      // Self-serve switch marker — the only value the switch trigger keys off.
+      if ( !empty( $values['membership_post_id_switch'] ) ) {
+        if ( empty( wc_get_order_item_meta( $item_id, '_membership_post_id_switch', true ) ) ) {
+          wc_add_order_item_meta( $item_id, '_membership_post_id_switch', $values['membership_post_id_switch'] );
+        }
+      }
     }
+  }
+
+  /**
+   * Decide whether an order line item should fire the order-based tier switch.
+   *
+   * Pure guard combining the §4/§9 conditions so the decision is unit-testable in isolation from the
+   * WooCommerce processing loop:
+   *  - the switch marker is present (this is a switch line, not a renewal/new purchase),
+   *  - the paying order's customer OWNS the membership being switched (self-serve security gate),
+   *  - the target tier is the SAME family as the membership being switched — an individual membership
+   *    switches only to an individual tier, an organization membership only to an organization tier
+   *    (§8.0 same-family rule; supersedes the earlier individual-only rule §9.6),
+   *  - the membership being switched is still switchable (§9.8 status backstop; the primary re-entry
+   *    guard is the §9.9 meta hand-off performed inside the switch method).
+   *
+   * Ownership is passed in already resolved rather than looked up here, so this stays a pure function
+   * with no WordPress calls.
+   *
+   * @param  mixed  $switch_meta             Value of _membership_post_id_switch on the line item.
+   * @param  string $target_tier_type        Resolved target tier type ('individual' | 'organization').
+   * @param  string $membership_status       Current membership_status of the membership identified by $switch_meta.
+   * @param  string $source_membership_type  Type of the membership being switched ('individual' | 'organization').
+   * @param  bool   $order_owns_membership   True when the order's customer is the membership's owner.
+   * @return bool   True when the switch trigger should run for this line item.
+   */
+  public function should_trigger_order_switch( $switch_meta, $target_tier_type, $membership_status, $source_membership_type, $order_owns_membership ) {
+    if ( empty( $switch_meta ) ) {
+      return false;
+    }
+    // Ownership gate — on the self-serve path _membership_post_id_switch comes from a client-editable
+    // query string, and a switch CANCELS the membership it names, so an unowned id must never proceed.
+    // Admin-produced switch orders set customer = owner and therefore pass unchanged.
+    if ( ! $order_owns_membership ) {
+      return false;
+    }
+    // Same-family only: the target tier's type must be a real membership type AND match the switched
+    // membership's own type. A non-tier product resolves to a falsy/blank $target_tier_type and is
+    // rejected here; a cross-family target (org tier for an individual membership, or vice-versa) is
+    // rejected too (§8.0 — supersedes the former individual-only check §9.6).
+    if ( ! in_array( $target_tier_type, [ 'individual', 'organization' ], true )
+         || $target_tier_type !== $source_membership_type ) {
+      return false;
+    }
+    // Backstop: a membership already switched is cancelled, so a re-cycle would fail this check.
+    return in_array(
+      $membership_status,
+      [ Wicket_Memberships::STATUS_ACTIVE, Wicket_Memberships::STATUS_GRACE, Wicket_Memberships::STATUS_DELAYED ],
+      true
+    );
   }
 
   /**
@@ -281,7 +427,266 @@ function get_item_data ( $other_data, $cart_item ) {
   }
 
   /**
-   * Get memberships with config from tier by products on the order
+   * Tag each cart line that gets a prorated first payment.
+   *
+   * WCS hands its cart price filter only the product, so the decision rides on each line's
+   * product object as unsaved meta. Every calculation re-decides, because the cart or the
+   * signed-in user can change between calculations; an ineligible line loses its old tag.
+   *
+   * @see atlas://plans/feature-configurable-proration.md
+   * @since 1.1.0
+   *
+   * @param  \WC_Cart $cart  The cart being calculated.
+   *
+   * @return void
+   */
+  public static function tag_prorated_cart_items( $cart ) {
+    // WCS recalculates clones of the cart for recurring totals. They share the main cart's
+    // product objects, which this already tagged, and must never be prorated anyway.
+    if ( ! empty( $cart->recurring_cart_key ) ) {
+      return;
+    }
+
+    foreach ( $cart->get_cart() as $cart_item ) {
+      $product = $cart_item['data'] ?? null;
+      if ( ! $product instanceof \WC_Product ) {
+        continue;
+      }
+
+      $product->delete_meta_data( self::PRORATION_CART_TAG );
+
+      $proration = self::get_cart_item_proration( $cart_item );
+      if ( $proration !== null ) {
+        $product->update_meta_data( self::PRORATION_CART_TAG, $proration );
+      }
+    }
+  }
+
+  /**
+   * Decide whether a cart line gets a prorated first payment.
+   *
+   * Only a new purchase of a prorated tier product billed once a year qualifies. Bundle members
+   * and admin-created orders never reach the cart, so they need no check here.
+   *
+   * @see atlas://plans/feature-configurable-proration.md
+   * @since 1.1.0
+   *
+   * @param  array $cart_item  WooCommerce cart item.
+   *
+   * @return array|null  [ 'tier_id' => int, 'config_id' => int, 'rate' => string, 'ratio' => float,
+   *                      'season_start' => 'Y-m-d', 'season_end' => 'Y-m-d' ], or null for full price.
+   */
+  private static function get_cart_item_proration( array $cart_item ): ?array {
+    foreach ( [ 'membership_post_id_renew', 'subscription_renewal', 'subscription_resubscribe', 'subscription_switch' ] as $not_new_purchase_key ) {
+      if ( ! empty( $cart_item[ $not_new_purchase_key ] ) ) {
+        return null;
+      }
+    }
+
+    $product = $cart_item['data'];
+    if ( ! class_exists( '\WC_Subscriptions_Product' ) || ! \WC_Subscriptions_Product::is_subscription( $product ) ) {
+      return null;
+    }
+
+    // WCS already sets the first payment for these: a trial charges only the sign-up fee, and a
+    // synchronised product prorates to its sync day. Prorating again would discount twice.
+    if ( \WC_Subscriptions_Product::get_trial_length( $product ) > 0 ) {
+      return null;
+    }
+    if ( class_exists( '\WC_Subscriptions_Synchroniser' ) && \WC_Subscriptions_Synchroniser::is_product_synced( $product ) ) {
+      return null;
+    }
+
+    // The season ratio scales a price that pays for the whole season. A monthly or multi-year
+    // price pays for a different span, so scaling it by the season left gives a meaningless charge.
+    if ( \WC_Subscriptions_Product::get_period( $product ) !== 'year'
+      || (int) \WC_Subscriptions_Product::get_interval( $product ) !== 1 ) {
+      return null;
+    }
+
+    $product_id = ! empty( $cart_item['variation_id'] ) ? (int) $cart_item['variation_id'] : (int) $cart_item['product_id'];
+    // Tiers list the English product; order processing translates the same way to pick the tier.
+    $product_data = wicket_get_multilang_product_id( $product_id, 'en' );
+    if ( $product_data['was_translated'] ) {
+      $product_id = (int) $product_data['translated'];
+    }
+
+    $tier = Membership_Tier::get_tier_by_product_id( $product_id );
+    if ( ! $tier instanceof Membership_Tier || ! $tier->is_product_prorated( $product_id ) ) {
+      return null;
+    }
+
+    // Buying a tier the member already holds is a renewal, the same rule as validate_renewal_order_items().
+    // An org tier is held by the org, not the buyer: one manager may buy it for a second org, and a
+    // second manager may buy it again for an org that holds it. A line with no org falls back to the buyer.
+    $tier_uuid = $tier->tier_data['mdp_tier_uuid'];
+    if ( $tier->is_organization_tier() && ! empty( $cart_item['org_uuid'] ) ) {
+      $held = get_posts( [
+        'post_type'      => Helper::get_membership_cpt_slug(),
+        'post_status'    => 'publish',
+        'posts_per_page' => 1,
+        'fields'         => 'ids',
+        'meta_query'     => [
+          [ 'key' => 'org_uuid', 'value' => $cart_item['org_uuid'], 'compare' => '=' ],
+          [ 'key' => 'membership_tier_uuid', 'value' => $tier_uuid, 'compare' => '=' ],
+          [ 'key' => 'membership_status', 'value' => Wicket_Memberships::STATUS_ACTIVE, 'compare' => '=' ],
+        ],
+      ] );
+    } else {
+      $held = ( new self() )->get_my_memberships( Wicket_Memberships::STATUS_ACTIVE, $tier_uuid );
+    }
+    if ( ! empty( $held ) ) {
+      return null;
+    }
+
+    $config = $tier->get_config();
+    $ratio  = $config->get_proration_ratio();
+    if ( $ratio >= 1.0 ) {
+      return null;
+    }
+
+    // A ratio below 1 means a season matched, so the season is never null here.
+    $season = $config->get_proration_season();
+
+    return [
+      'tier_id'      => (int) $tier->get_membership_tier_post_id(),
+      'config_id'    => (int) $tier->tier_data['config_id'],
+      'rate'         => (string) ( $config->get_cycle_data()['proration']['rate'] ?? '' ),
+      'ratio'        => $ratio,
+      'season_start' => $season['start'],
+      'season_end'   => $season['end'],
+    ];
+  }
+
+  /**
+   * Prorate the first payment of a tagged cart line.
+   *
+   * Hooked to `woocommerce_subscriptions_cart_get_price`, which WCS applies in both cart passes.
+   * Only the initial pass changes, so the recurring total, and every renewal, stays full price.
+   * The sign-up fee is charged in full. Clients adjust the prorated part through the
+   * `wicket_mship_prorated_price` filter, for example to set a minimum charge. The full price is
+   * kept on the tag so the order line can record it.
+   *
+   * @see atlas://plans/feature-configurable-proration.md
+   * @since 1.1.0
+   *
+   * @param  float|string $price    Initial-pass price: recurring price plus sign-up fee.
+   * @param  \WC_Product  $product  The cart line's product.
+   *
+   * @return float|string  The prorated price, or $price unchanged.
+   */
+  public static function apply_proration_to_cart_price( $price, $product ) {
+    if ( \WC_Subscriptions_Cart::get_calculation_type() !== 'none' || ! $product instanceof \WC_Product ) {
+      return $price;
+    }
+
+    $proration = $product->get_meta( self::PRORATION_CART_TAG );
+    if ( ! is_array( $proration ) || empty( $proration['ratio'] ) ) {
+      return $price;
+    }
+
+    // Read the fee the way WCS added it, rather than calling get_price(), which would re-enter this filter.
+    $sign_up_fee = \WC_Subscriptions_Product::get_sign_up_fee( $product );
+    $sign_up_fee = is_numeric( $sign_up_fee ) ? (float) $sign_up_fee : 0.0;
+    $full_price  = (float) $price - $sign_up_fee;
+    $ratio       = (float) $proration['ratio'];
+
+    $proration['full_price'] = $full_price;
+    $product->update_meta_data( self::PRORATION_CART_TAG, $proration );
+
+    /**
+     * Filter the prorated first-payment price of a membership cart line.
+     *
+     * Fires in the initial WCS cart pass only, for a new purchase of a prorated tier product,
+     * each time that pass reads the line's price, so callbacks must return the same value for
+     * the same input. Never fires for the recurring total, renewals, or excluded lines.
+     *
+     * @see atlas://plans/feature-configurable-proration.md
+     * @since 1.1.0
+     *
+     * @param float             $prorated_price  Full price times the ratio, rounded to the store's price decimals. Excludes the sign-up fee.
+     * @param float             $full_price      Recurring price for a full season, excluding the sign-up fee.
+     * @param float             $ratio           Share of the full price owed, in (0, 1).
+     * @param \WC_Product       $product         The cart line's product.
+     * @param Membership_Tier   $tier            Tier that lists the product.
+     * @param Membership_Config $config          The tier's config.
+     */
+    $prorated_price = (float) apply_filters(
+      'wicket_mship_prorated_price',
+      round( $full_price * $ratio, wc_get_price_decimals() ),
+      $full_price,
+      $ratio,
+      $product,
+      new Membership_Tier( (int) $proration['tier_id'] ),
+      new Membership_Config( (int) $proration['config_id'] )
+    );
+
+    return $prorated_price + $sign_up_fee;
+  }
+
+  /**
+   * Record a prorated first payment on its order line.
+   *
+   * Hooked to `woocommerce_checkout_create_order_line_item`. WCS builds the subscription's line
+   * items through the same hook from its recurring carts, which share the tagged product objects;
+   * those lines are skipped, so renewal orders copied from the subscription never carry the meta.
+   *
+   * @see atlas://plans/feature-configurable-proration.md
+   * @since 1.1.0
+   *
+   * @param  \WC_Order_Item_Product $item           The new order line.
+   * @param  string                 $cart_item_key  Cart item key.
+   * @param  array                  $values         Cart item.
+   * @param  \WC_Order              $order          The order or subscription being built.
+   *
+   * @return void
+   */
+  public static function add_proration_line_item_meta( $item, $cart_item_key, $values, $order ) {
+    if ( function_exists( 'wcs_is_subscription' ) && wcs_is_subscription( $order ) ) {
+      return;
+    }
+
+    $product = $values['data'] ?? null;
+    if ( ! $product instanceof \WC_Product ) {
+      return;
+    }
+
+    // The full price is only set once the price filter prorated the line, so a tag without it
+    // means the line was charged in full.
+    $proration = $product->get_meta( self::PRORATION_CART_TAG );
+    if ( ! is_array( $proration ) || ! isset( $proration['full_price'] ) ) {
+      return;
+    }
+
+    $item->add_meta_data( self::PRORATION_LINE_META, [
+      'rate'         => $proration['rate'],
+      'ratio'        => $proration['ratio'],
+      'full_price'   => $proration['full_price'],
+      'season_start' => $proration['season_start'],
+      'season_end'   => $proration['season_end'],
+    ], true );
+  }
+
+  /**
+   * Get memberships with config from tier by products on the order.
+   *
+   * Walks every subscription line on the order and resolves each product to its membership tier.
+   * A line carrying `_membership_post_id_switch` is diverted to the order-based tier switch (subject
+   * to should_trigger_order_switch()) and never enters the normal creation pipeline; every other line
+   * is turned into the membership payload the caller creates records from. A failed switch is logged
+   * and noted on the order and its subscription; a switch that completed with warnings notes them on
+   * the order. When a switch order is re-cycled, its line is skipped:
+   * the switch already created the membership.
+   *
+   * An item that carries `_membership_post_id_renew` is processed as a renewal of that
+   * membership post, which becomes `previous_membership_post_id` of the new record.
+   *
+   * @param  \WC_Abstract_Order $order  The paid order being processed.
+   *
+   * @return array  Membership payloads keyed for downstream record creation.
+   *
+   * @see Membership_Controller::should_trigger_order_switch() Gate applied to switch lines.
+   * @see atlas://packages/wicket-wp-memberships/engineering/subscription-renewal-flow.md
    */
   private function get_memberships_data_from_subscription_products( $order ) {
     $membership_current = null;
@@ -307,9 +712,88 @@ function get_item_data ( $other_data, $cart_item ) {
           }
           $membership_tier = Membership_Tier::get_tier_by_product_id( $product_id );
           if( !empty( $membership_tier->tier_data )) {
+              // --- Order-based tier switch trigger (ORDER_BASED_SWITCH_DESIGN.md §5) ---
+              // A switch line carries _membership_post_id_switch = the membership to replace. The
+              // purchased product on this same line already resolved to $membership_tier (:246), so
+              // the target tier is in hand. A switch is NOT a renewal: fire the existing admin switch
+              // and skip the normal creation pipeline for this line (§9.7).
+              $membership_post_id_switch = wc_get_order_item_meta( $item->get_id(), '_membership_post_id_switch', true );
+              if ( ! empty( $membership_post_id_switch ) ) {
+                $switch_membership_status = get_post_meta( $membership_post_id_switch, 'membership_status', true );
+                // Source membership's own type drives the same-family guard (§8.0): org switches only to
+                // org, individual only to individual.
+                $switch_membership_type   = get_post_meta( $membership_post_id_switch, 'membership_type', true );
+                // Ownership: the paying order's customer must be the membership's owner. Defends the
+                // self-serve (client-controlled) query var; the admin producer already sets
+                // customer = owner, so those orders pass. Guest checkout resolves to 0 and never matches.
+                $switch_membership_owner_id = self::get_user_id_from_membership_post( $membership_post_id_switch );
+                $order_customer_id          = (int) $order->get_customer_id();
+                $order_owns_membership      = ( $switch_membership_owner_id > 0 && $switch_membership_owner_id === $order_customer_id );
+                if ( $this->should_trigger_order_switch( $membership_post_id_switch, $membership_tier->get_tier_type(), $switch_membership_status, $switch_membership_type, $order_owns_membership ) ) {
+                  // Same method the admin REST switch calls; pass the paying order id for §9.5 linkage
+                  // + §9.9 meta hand-off. Instance call — the method is non-static (design delta D1).
+                  $switch_response = ( new Admin_Controller() )->create_switch_membership(
+                    $membership_post_id_switch,
+                    $membership_tier->get_membership_tier_post_id(),
+                    null,
+                    $order_id
+                  );
+                  // A failed switch leaves a paid order and an active subscription with no membership
+                  // attached; surface it in the log and on both records so an admin can resolve it.
+                  $switch_data = $switch_response instanceof \WP_REST_Response ? $switch_response->get_data() : [];
+                  if ( empty( $switch_data['success'] ) ) {
+                    Utilities::wc_log_mship_error( [ 'Order-based switch failed: paid order and subscription have no membership', [
+                      'order_id'        => $order_id,
+                      'subscription_id' => $subscription_id,
+                      'switch_post_id'  => $membership_post_id_switch,
+                      'error'           => $switch_data['error'] ?? '',
+                      'wicket_api_error'=> $switch_data['wicket_api_error'] ?? '',
+                    ] ] );
+                    $switch_failure_note = sprintf(
+                      /* translators: 1: membership post ID being switched, 2: error message. */
+                      __( 'Membership switch failed for membership #%1$d: %2$s The order is paid but no new membership was created. Review this order and its subscription.', 'wicket-memberships' ),
+                      (int) $membership_post_id_switch,
+                      $switch_data['error'] ?? ''
+                    );
+                    $order->add_order_note( $switch_failure_note );
+                    $subscription->add_order_note( $switch_failure_note );
+                  } elseif ( ! empty( $switch_data['warnings'] ) ) {
+                    // No admin sees this response, so its warnings go on the paid order instead.
+                    $order->add_order_note(
+                      '<strong>' . esc_html__( 'Membership switch completed with problems that need attention:', 'wicket-memberships' ) . '</strong><br>'
+                      . implode( '<br>', array_map( 'esc_html', $switch_data['warnings'] ) )
+                    );
+                  }
+                } else {
+                  // Guard failed (owner mismatch, cross-family/non-tier target, non-switchable status,
+                  // or already switched): log and skip, never fall through to build a normal/renewal
+                  // membership for a switch line. owner_id/order_customer_id are logged so a blocked
+                  // tampering attempt is auditable.
+                  Utilities::wc_log_mship_error( [ 'Order-based switch skipped', [
+                    'order_id'          => $order_id,
+                    'switch_post_id'    => $membership_post_id_switch,
+                    'tier_type'         => $membership_tier->get_tier_type(),
+                    'source_type'       => $switch_membership_type,
+                    'status'            => $switch_membership_status,
+                    'owner_id'          => $switch_membership_owner_id,
+                    'order_customer_id' => $order_customer_id,
+                  ] ] );
+                }
+                // Whether fired or skipped, a switch line never enters the creation pipeline (§9.7).
+                continue;
+              }
+              // --- end switch trigger ---
+
+              // Form Flow renews through its form, so outside instalments within the term the subscription
+              // has nothing to charge automatically. Set it to manual whatever the override setting or the
+              // member's preference, so a stray next payment date can only raise an invoice.
+              if( 'form_flow' === $membership_tier->get_tier_renewal_type()
+                && ! Helper::is_instalment_subscription( $subscription, $membership_tier->get_membership_tier_post_id() ) ) {
+                $subscription->update_meta_data('_requires_manual_renewal', 'true');
+                $subscription->save();
               // Only override _requires_manual_renewal when the setting is enabled (default on).
               // Disabled to prevent this from stomping auto-renew on WCS renewal orders.
-              if($membership_tier->tier_data['renewal_type'] != 'subscription' && $_ENV['WICKET_MSHIP_AUTORENEW_OVERRIDE']) {
+              } else if($membership_tier->tier_data['renewal_type'] != 'subscription' && $_ENV['WICKET_MSHIP_AUTORENEW_OVERRIDE']) {
                 $autorenew_user_meta = get_user_meta($order->get_user_id(), 'subscription_autopay_enabled', true);
                 if($autorenew_user_meta == 'yes') {
                   $subscription->update_meta_data('_requires_manual_renewal', 'false');
@@ -335,6 +819,15 @@ function get_item_data ( $other_data, $cart_item ) {
                 $membership_current = $this->get_membership_array_from_user_meta_by_post_id( $membership_post_id_renew, $membership_user_id );
                 Utilities::wc_log_mship_error( ['processing order - membership_current object from user meta ', $membership_current]);
                 if(/*empty($membership_current['membership_parent_order_id']) ||*/ $membership_current['membership_parent_order_id'] == $order_id) {
+                  // A switch order re-cycled: the switch already created this membership with inherited
+                  // dates, which the status-cycle rebuild below would not match, creating a duplicate.
+                  if ( self::order_is_switch_order( $order ) ) {
+                    Utilities::wc_log_mship_error( [ 'Switch order status re-cycled; membership already created, skipping', [
+                      'order_id'           => $order_id,
+                      'membership_post_id' => $membership_post_id_renew,
+                    ] ] );
+                    continue;
+                  }
                   //this is just an order having their status cycled so we should not create a renewal order on it BUT because
                   //we are storing the current renewal id on the current subscription item we need to prevent it processing a renewal
                   unset($membership_post_id_renew);
@@ -425,9 +918,9 @@ function get_item_data ( $other_data, $cart_item ) {
                 delete_post_meta( $order_id, $old_post_meta );
               }
               delete_post_meta( $order_id, '_wicket_membership_'.$product_id );
-              $order_meta_id = add_post_meta( $order_id, '_wicket_membership_'.$product_id,  json_encode( $membership ), 1 );
+              $order_meta_id = Helper::add_json_meta( 'post', $order_id, '_wicket_membership_'.$product_id, $membership, true );
               delete_post_meta( $subscription_id, '_wicket_membership_'.$product_id );
-              $subscription_meta_id = add_post_meta( $subscription_id, '_wicket_membership_'.$product_id,  json_encode( $membership ), 1 );
+              $subscription_meta_id = Helper::add_json_meta( 'post', $subscription_id, '_wicket_membership_'.$product_id, $membership, true );
 
               $membership['order_meta_id'] = $order_meta_id;
               $membership['subscription_meta_id'] = $subscription_meta_id;
@@ -437,6 +930,30 @@ function get_item_data ( $other_data, $cart_item ) {
         }
       }
       return $memberships;
+  }
+
+  /**
+   * Whether an order paid for a tier switch.
+   *
+   * The switch order's own line items keep `_membership_post_id_switch` as a permanent record (only the
+   * subscription's lines are handed off to `_membership_post_id_renew`), and renewal orders copy the
+   * subscription's lines, so only the original switch order carries it.
+   *
+   * @since 1.0.123
+   *
+   * @param  \WC_Abstract_Order $order  The order being processed.
+   *
+   * @return bool  True when any line item carries the switch marker.
+   *
+   * @see Admin_Controller::handoff_switch_meta_to_renewal()
+   */
+  private static function order_is_switch_order( $order ) {
+    foreach ( $order->get_items() as $item_id => $item ) {
+      if ( wc_get_order_item_meta( $item_id, '_membership_post_id_switch', true ) ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -512,9 +1029,13 @@ function get_item_data ( $other_data, $cart_item ) {
     $membership_array = $this->get_membership_array_from_user_meta_by_post_id( $membership_post_id, $user_id );
     if( ! empty( $membership_array ) ) {
       $updated_membership_array = array_merge($membership_array, $meta_array);
-      update_user_meta( $membership_array['user_id'], '_wicket_membership_'.$membership_post_id, json_encode( $updated_membership_array) );
-      update_post_meta( $membership_array['membership_parent_order_id'], '_wicket_membership_'.$membership_array['membership_product_id'], json_encode( $updated_membership_array) );
-      update_post_meta( $membership_array['membership_subscription_id'], '_wicket_membership_'.$membership_array['membership_product_id'], json_encode( $updated_membership_array) );
+      Helper::update_json_meta( 'user', $membership_array['user_id'], '_wicket_membership_'.$membership_post_id, $updated_membership_array );
+      if ( ! empty( $membership_array['membership_parent_order_id'] ) && ! empty( $membership_array['membership_product_id'] ) ) {
+        Helper::update_json_meta( 'post', $membership_array['membership_parent_order_id'], '_wicket_membership_'.$membership_array['membership_product_id'], $updated_membership_array );
+      }
+      if ( ! empty( $membership_array['membership_subscription_id'] ) && ! empty( $membership_array['membership_product_id'] ) ) {
+        Helper::update_json_meta( 'post', $membership_array['membership_subscription_id'], '_wicket_membership_'.$membership_array['membership_product_id'], $updated_membership_array );
+      }
       return true;
     }
     return false;
@@ -536,6 +1057,7 @@ function get_item_data ( $other_data, $cart_item ) {
    * @return void
    *
    * @see Membership_Controller::get_memberships_data_from_subscription_products()
+   * @see atlas://packages/wicket-wp-memberships/engineering/subscription-renewal-flow.md
    */
   public static function catch_order_completed( $order_id ) {
     $order = $order_id instanceof \WC_Abstract_Order ? $order_id : wc_get_order( $order_id );
@@ -567,7 +1089,27 @@ function get_item_data ( $other_data, $cart_item ) {
     $user = get_user_by( 'id', $user_id );
     $person_uuid = $user->data->user_login;
 
-    $subscriptions = self::get_order_subscriptions( $order_id, ['order_type' => 'parent'] );
+    $subscriptions = self::get_order_subscriptions( $order_id, ['order_type' => 'any'] );
+
+    // Bundle renewal pre-check — must run before the monthly subscription guard loop
+    // below (lines ~512–519). Bundle configs support month period type, so a monthly
+    // bundle renewal would be killed by that guard before we could detect it here.
+    //
+    // We do NOT check wcs_order_contains_subscription( $order, 'renewal' ) here because
+    // bundle subscriptions are created without an initial order — the first order WCS
+    // generates at renewal time is classified as a parent order, not a renewal order.
+    // The bundle post owning the subscription is the authoritative signal.
+    // handle_bundle_renewal() has its own idempotency guard that aborts on duplicate runs.
+    if ( ! empty( $_ENV['WICKET_MSHIP_ENABLE_BUNDLES'] ) ) {
+      foreach ( $subscriptions as $subscription ) {
+        $bundle_post_id = Membership_Bundle::get_bundle_post_id_for_subscription( $subscription );
+        if ( $bundle_post_id > 0 ) {
+          self::handle_bundle_renewal( $bundle_post_id, $subscription, $order );
+          return;
+        }
+      }
+    }
+
     if( 0 && empty( $subscriptions ) ) {
       //create subscriptions for non-subscription products tied to tiers
       $MSC = new Membership_Subscription_Controller();
@@ -613,6 +1155,178 @@ function get_item_data ( $other_data, $cart_item ) {
       $membership['person_uuid'] = $self->get_person_uuid( $user_id );
       do_action( 'wicket_member_create_record' , $membership, $self->processing_renewal, $self->status_cycled );
     }
+  }
+
+  /**
+   * Handle a bundle subscription renewal order.
+   *
+   * Called from catch_order_completed() when the completing order belongs to a bundle
+   * subscription. Owns the full renewal sequence: date calculation, new bundle creation,
+   * old bundle cancellation, and batch job dispatch for individual member provisioning.
+   *
+   * @param int                  $old_bundle_post_id Bundle post ID linked to the renewing subscription.
+   * @param \WC_Subscription     $subscription       The renewing WC subscription.
+   * @param \WC_Abstract_Order   $order              The renewal order that triggered processing status.
+   */
+  private static function handle_bundle_renewal(
+    int $old_bundle_post_id,
+    \WC_Subscription $subscription,
+    \WC_Abstract_Order $order
+  ): void {
+    $old_bundle = new Membership_Bundle( $old_bundle_post_id );
+    $config     = $old_bundle->get_config();
+
+    if ( ! $config ) {
+      Utilities::wc_log_mship_error( [ 'handle_bundle_renewal: old bundle has no config, aborting', [
+        'old_bundle_post_id' => $old_bundle_post_id,
+        'order_id'           => $order->get_id(),
+      ] ] );
+      return;
+    }
+
+    // Step 1: Calculate new term dates anchored to old ends_at.
+    $old_dates = $old_bundle->get_dates();
+    $new_dates = $config->get_membership_dates( [
+      'membership_ends_at'   => $old_dates['ends_at'],
+      'membership_starts_at' => $old_dates['starts_at'],
+    ] );
+
+    // Idempotency guard: abort if a bundle in the same series with the same start date
+    // already exists — order status was cycled, not a genuine renewal.
+    $existing = get_posts( [
+      'post_type'      => Helper::get_membership_bundle_cpt_slug(),
+      'post_status'    => 'any',
+      'numberposts'    => 1,
+      'fields'         => 'ids',
+      'meta_query'     => [
+        [ 'key' => 'membership_bundle_group_uuid', 'value' => $old_bundle->get_bundle_group_uuid() ],
+        [ 'key' => 'membership_starts_at',         'value' => $new_dates['start_date'] ],
+      ],
+    ] );
+
+    if ( ! empty( $existing ) ) {
+      Utilities::wc_log_mship_error( [ 'handle_bundle_renewal: new-term bundle already exists, skipping', [
+        'old_bundle_post_id' => $old_bundle_post_id,
+        'existing_post_id'   => $existing[0],
+        'order_id'           => $order->get_id(),
+      ] ] );
+      return;
+    }
+
+    // Step 2: Create new bundle post via renew_bundle() — reuses the existing WC subscription
+    // rather than creating a new one. renew_bundle() updates the subscription dates to the new
+    // term and carries the group_uuid forward so the renewal series stays linked.
+    $new_bundle = $old_bundle->renew_bundle( $subscription, $new_dates );
+
+    if ( ! $new_bundle ) {
+      Utilities::wc_log_mship_error( [ 'handle_bundle_renewal: renew_bundle() failed, aborting', [
+        'old_bundle_post_id' => $old_bundle_post_id,
+        'order_id'           => $order->get_id(),
+      ] ] );
+      return;
+    }
+
+    // Step 3: Subscription is reused — no new subscription created. renew_bundle() updated
+    // its dates to the new term.
+
+    // Step 4: Old bundle cancellation is deferred to after the batch job completes.
+    // Cancelling here would mark all child memberships as cancelled before the batch
+    // handler reads their meta — causing check_local_membership_record_exists() to miss
+    // them and overwrite records instead of creating new ones.
+    //
+    // cancel_old_bundle_after_renewal() is called from the wicket_memberships_bundle_renewal_complete
+    // action which fires at the end of the final batch. For early renewals (new term in the
+    // future) the AS job wicket_bundle_cancel_old_on_new_starts_at fires at the new start
+    // date instead — giving members their full remaining term on the old bundle.
+
+    // Step 5: Count eligible members from renewal order line items and dispatch batch job.
+    // Eligible members = line items with _membership_post_id set (written by add_subscription_line_item()).
+    // This is the authoritative list — not the full old bundle member list.
+    $total_members = 0;
+    foreach ( $order->get_items() as $item ) {
+      if ( (int) wc_get_order_item_meta( $item->get_id(), '_membership_post_id', true ) > 0 ) {
+        $total_members++;
+      }
+    }
+
+    // Step 6: Determine early vs same-day renewal BEFORE writing processing meta or dispatching
+    // any batches. The is_early_renewal flag must be persisted before the first batch runs —
+    // if it were written after dispatch, a fast AS worker could complete the batch and fire
+    // cancel_old_bundle_after_renewal() before the flag is stamped, cancelling the active
+    // old bundle prematurely on an early renewal.
+    $new_starts_at_ts = strtotime( $new_dates['start_date'] ?? '' );
+    $is_early_renewal = $new_starts_at_ts && $new_starts_at_ts > time();
+
+    $processing_meta = [
+      'started_at'         => current_time( 'c' ),
+      'renewal_order_id'   => $order->get_id(),
+      'old_bundle_post_id' => $old_bundle_post_id,
+      'new_bundle_post_id' => $new_bundle->post_id,
+      'total_members'      => $total_members,
+      'batch_size'         => 25,
+      'offset'             => 0,
+      'is_early_renewal'   => $is_early_renewal,
+    ];
+    Helper::update_json_meta( 'post', $old_bundle_post_id, 'membership_renewal_processing', $processing_meta );
+    Helper::update_json_meta( 'post', $new_bundle->post_id, 'membership_renewal_processing', $processing_meta );
+
+    // Early renewal: schedule deferred old-bundle cancellation at new term start date.
+    // Same-day/grace renewal: cancel_old_bundle_after_renewal() (hooked to batch complete) handles it.
+    if ( $is_early_renewal ) {
+      as_schedule_single_action(
+        $new_starts_at_ts,
+        'wicket_bundle_cancel_old_on_new_starts_at',
+        [
+          'old_bundle_post_id' => $old_bundle_post_id,
+          'new_bundle_post_id' => $new_bundle->post_id,
+        ],
+        'wicket-memberships',
+        false
+      );
+    }
+
+    as_schedule_single_action(
+      time(),
+      'wicket_bundle_renewal_process_members',
+      [
+        'old_bundle_post_id' => $old_bundle_post_id,
+        'new_bundle_post_id' => $new_bundle->post_id,
+        'renewal_order_id'   => $order->get_id(),
+        'offset'             => 0,
+        'batch_size'         => 25,
+      ],
+      'wicket-memberships',
+      false
+    );
+
+    // Step 7: Add note to both order and subscription — mirrors individual membership pattern
+    // in scheduler_dates_for_expiry() which writes the same note to both locations.
+    $renewal_note = sprintf(
+      'Membership bundle renewal process has begun. Creating %d new individual memberships. Old bundle: #%d → New bundle: #%d.',
+      $total_members,
+      $old_bundle_post_id,
+      $new_bundle->post_id
+    );
+
+    $wc_order = wc_get_order( $order->get_id() );
+    if ( $wc_order ) {
+      $wc_order->add_order_note( $renewal_note );
+    }
+
+    $sub = wcs_get_subscription( $subscription->get_id() );
+    if ( $sub ) {
+      $sub->add_order_note( $renewal_note );
+    }
+
+    Utilities::wc_log_mship_error( [
+      'handle_bundle_renewal: renewal started',
+      [
+        'old_bundle_post_id' => $old_bundle_post_id,
+        'new_bundle_post_id' => $new_bundle->post_id,
+        'order_id'           => $order->get_id(),
+        'total_members'      => $total_members,
+      ],
+    ] );
   }
 
   public function schedule_force_set_next_payment_date( $subscription_id, $next_payment_date ) {
@@ -691,7 +1405,7 @@ function get_item_data ( $other_data, $cart_item ) {
     $membership_expires_at = strtotime( $membership['membership_expires_at'] );
     $order_note = 'New membership ID #'.$membership['membership_post_id'].' created from '.Utilities::format_mdp_date('Y-m-d', $membership_starts_at).' to '.Utilities::format_mdp_date('Y-m-d', $membership_ends_at);
 
-    if( !empty( $membership['membership_parent_order_id'] ) && !empty( $membership['membership_product_id'] ) ) {
+    if( self::should_schedule_expiry_notification_jobs( $membership ) ) {
       $args = [
         'membership_parent_order_id' => $membership['membership_parent_order_id'],
         'membership_product_id' => $membership['membership_product_id'],
@@ -699,7 +1413,7 @@ function get_item_data ( $other_data, $cart_item ) {
     }
 
     if ( function_exists('as_schedule_single_action') ) {
-      //as_schedule_single_action( $timestamp, $hook, $args, $group, $unique, $priority );
+      //as_schedule_single_action( $timestamp, $hook, $args, $bundle, $unique, $priority );
       if(!empty($args)) {
         as_schedule_single_action( $membership_early_renew_at, 'add_membership_early_renew_at', $args, 'wicket-membership-plugin', false );
         as_schedule_single_action( $membership_ends_at, 'add_membership_ends_at', $args, 'wicket-membership-plugin', false );
@@ -764,6 +1478,28 @@ function get_item_data ( $other_data, $cart_item ) {
   }
 
   /**
+   * Determines whether a membership should have its individual early-renew/ends/expires
+   * Action Scheduler jobs scheduled. Under certain conditions we do not want to send these
+   * per-membership notifications at all.
+   *
+   * @param  array  $membership  Membership data array.
+   * @return bool  True if the individual notification jobs should be scheduled.
+   */
+  public static function should_schedule_expiry_notification_jobs( $membership ): bool {
+    // Notifications require an order and product to key the scheduled job on.
+    if ( empty( $membership['membership_parent_order_id'] ) || empty( $membership['membership_product_id'] ) ) {
+      return false;
+    }
+
+    // Bundle members should not get their own notifications - the owner gets them instead.
+    if ( ! empty( $membership['membership_bundle_id'] ) ) {
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
    * Stop the previous membership's subscription taking payment after a Form Flow renewal.
    *
    * A Form Flow renewal is a fresh cart purchase, so it creates a NEW subscription and leaves the
@@ -817,19 +1553,41 @@ function get_item_data ( $other_data, $cart_item ) {
   public static function catch_membership_early_renew_at( $membership_parent_order_id, $membership_product_id ) {
     $self = new self();
     $membership = $self->get_membership_array_from_order_and_product_id( $membership_parent_order_id, $membership_product_id );
+    if ( self::is_bundle_member( $membership ) ) {
+      return;
+    }
     $self->membership_early_renew_at_date_reached( $membership );
   }
 
   public static function catch_membership_ends_at( $membership_parent_order_id, $membership_product_id ) {
     $self = new self();
     $membership = $self->get_membership_array_from_order_and_product_id( $membership_parent_order_id, $membership_product_id );
+    if ( self::is_bundle_member( $membership ) ) {
+      return;
+    }
     $self->membership_ends_at_date_reached( $membership );
   }
 
   public static function catch_membership_expires_at( $membership_parent_order_id, $membership_product_id ) {
     $self = new self();
     $membership = $self->get_membership_array_from_order_and_product_id( $membership_parent_order_id, $membership_product_id );
+    if ( self::is_bundle_member( $membership ) ) {
+      return;
+    }
     $self->membership_expires_at_date_reached( $membership );
+  }
+
+  /**
+   * Catches jobs scheduled before should_schedule_expiry_notification_jobs() existed.
+   * membership_bundle_id is not in the order/product JSON blob $membership is built
+   * from, so it is looked up on the membership post directly.
+   */
+  private static function is_bundle_member( $membership ): bool {
+    if ( empty( $membership['membership_post_id'] ) ) {
+      return false;
+    }
+
+    return ! empty( get_post_meta( $membership['membership_post_id'], 'membership_bundle_id', true ) );
   }
 
   public function membership_early_renew_at_date_reached( $membership ) {
@@ -847,7 +1605,7 @@ function get_item_data ( $other_data, $cart_item ) {
   /**
    * Create the membership records
    */
-  public static function create_membership_record( $membership, $processing_renewal = false, $status_cycled = false ) {
+  public static function create_membership_record( $membership, $processing_renewal = false, $status_cycled = false, $skip_approval = false ) {
     $membership_wicket_uuid = '';
     $self = new self();
 
@@ -861,7 +1619,7 @@ function get_item_data ( $other_data, $cart_item ) {
 
     if($self->bypass_wicket) {
       //Don't create the wicket connection when testing
-      $self->create_local_membership_record(  $membership, $self->guidv4().'-fake' );
+      $membership['membership_post_id'] = $self->create_local_membership_record( $membership, $self->guidv4().'-fake', $skip_approval );
       return $membership;
     }
 
@@ -873,13 +1631,20 @@ function get_item_data ( $other_data, $cart_item ) {
     $membership['membership_is_autorenew_reason'] = $autorenew_status['reason'];
 
     $tier = new Membership_Tier( $membership['membership_tier_post_id'] );
-    //we only create the mdp record if tier not pending approval | tier pending approval and is renewal
-    if( ! $tier->is_approval_required() || ( ! $tier->is_renew_approval_required() && $tier->is_approval_required() && $self->processing_renewal )) {
+    //we only create the mdp record if tier not pending approval | tier pending approval and is renewal | approval is being skipped
+    $mdp_attempted = false;
+    if( $skip_approval || ! $tier->is_approval_required() || ( ! $tier->is_renew_approval_required() && $tier->is_approval_required() && $self->processing_renewal )) {
+      $mdp_attempted = true;
       $membership_wicket_uuid = $self->create_mdp_record( $membership );
     }
 
+    // Surface MDP failure so bundle member flows can return a UI error.
+    if ( $mdp_attempted && empty( $membership_wicket_uuid ) ) {
+      $membership['mdp_error'] = ! empty( $self->error_message ) ? $self->error_message : 'MDP record creation failed.';
+    }
+
     //always create the local membership record to get post_id
-    $membership['membership_post_id'] = $self->create_local_membership_record(  $membership, $membership_wicket_uuid );
+    $membership['membership_post_id'] = $self->create_local_membership_record(  $membership, $membership_wicket_uuid, $skip_approval );
     add_post_meta( $membership['membership_post_id'], 'membership_post_id', $membership['membership_post_id'], true );
     Utilities::wicket_logger( 'create local membership - postID', $membership['membership_post_id']);
 
@@ -901,9 +1666,10 @@ function get_item_data ( $other_data, $cart_item ) {
     }
 
     //we are pending approval so change some statuses and send email
-    if( ($tier->is_approval_required() && ! $self->processing_renewal) 
-      || ($tier->is_renew_approval_required()  && $self->processing_renewal) 
-    ) {
+    if( ! $skip_approval && (
+      ($tier->is_approval_required() && ! $self->processing_renewal)
+      || ($tier->is_renew_approval_required()  && $self->processing_renewal)
+    ) ) {
       $self->update_subscription_status( $membership['membership_subscription_id'], 'on-hold', 'Subscription pending approval.');
       //update membership status to pending approval
       $self->update_membership_status( $membership['membership_post_id'], Wicket_Memberships::STATUS_PENDING);
@@ -1218,6 +1984,14 @@ function get_item_data ( $other_data, $cart_item ) {
     }
     if( is_wp_error( $response ) ) {
       $error_msg = $response->get_error_message( 'wicket_api_error' );
+      // Bundle members have no individual subscription (membership_subscription_id = 0),
+      // so the order note below never fires for them - log unconditionally so a failed
+      // MDP write is never silent.
+      Utilities::wc_log_mship_error( [
+        'update_mdp_record failed',
+        'membership_wicket_uuid' => $membership['membership_wicket_uuid'] ?? '',
+        'error'                  => $error_msg,
+      ] );
       if(! empty($sub)) {
         $sub->add_order_note( "ERROR: Admin changing membership dates in MDP. ($starts_at - $ends_at)" . $error_msg );
       }
@@ -1255,6 +2029,52 @@ function get_item_data ( $other_data, $cart_item ) {
     $base_version_supports_org_autorenew = function_exists( 'wicket_supports' )
       && wicket_supports( 'base-plugin.organization_membership.is_auto_renew' );
     $org_is_autorenew = $base_version_supports_org_autorenew ? $is_autorenew : null;
+
+    // Bundle-member path: assign person_membership linked to the MDP bundle record.
+    // Fires only when the bundle has already been synced (membership_bundle_mdp_uuid present).
+    // Falls through to the individual path when the UUID is absent — safe degradation.
+    if ( ! empty( $membership['membership_bundle_mdp_uuid'] ) && function_exists( 'wicket_assign_person_to_bundle_membership' ) ) {
+      // Reuse an existing MDP assignment under this bundle when one already exists
+      // (e.g. re-importing a person already linked in MDP) instead of creating a
+      // duplicate — matches the existence check the individual path already does.
+      $existing_bundle_membership_uuid = '';
+      if ( function_exists( 'wicket_get_person_bundle_membership_exists' ) ) {
+        $existing_bundle_membership_uuid = wicket_get_person_bundle_membership_exists(
+          $membership['membership_bundle_mdp_uuid'],
+          $membership['person_uuid'],
+          $membership['membership_tier_uuid']
+        );
+      }
+
+      if ( is_wp_error( $existing_bundle_membership_uuid ) ) {
+        $this->error_message = $existing_bundle_membership_uuid->get_error_message( 'wicket_api_error' );
+        return '';
+      }
+
+      if ( ! empty( $existing_bundle_membership_uuid ) ) {
+        Utilities::wc_log_mship_error( ['create_mdp_record: bundle path, reusing existing MDP assignment', 'bundle_mdp_uuid' => $membership['membership_bundle_mdp_uuid'], 'person_uuid' => $membership['person_uuid'], 'tier_uuid' => $membership['membership_tier_uuid'], 'existing_uuid' => $existing_bundle_membership_uuid] );
+        return $existing_bundle_membership_uuid;
+      }
+
+      Utilities::wc_log_mship_error( ['create_mdp_record: bundle path', 'bundle_mdp_uuid' => $membership['membership_bundle_mdp_uuid'], 'person_uuid' => $membership['person_uuid'], 'tier_uuid' => $membership['membership_tier_uuid']] );
+      $response = wicket_assign_person_to_bundle_membership(
+        $membership['person_uuid'],
+        $membership['membership_tier_uuid'],
+        $membership['membership_bundle_mdp_uuid'],
+        $membership['membership_starts_at'] ?? '',
+        $membership['membership_ends_at'] ?? '',
+        (int) ( $membership['membership_grace_period_days'] ?? 0 )
+      );
+
+      Utilities::wc_log_mship_error( ['create_mdp_record: bundle path response', $response] );
+
+      if ( is_wp_error( $response ) ) {
+        $this->error_message = $response->get_error_message( 'wicket_api_error' );
+        return '';
+      }
+
+      return $response['data']['id'] ?? '';
+    }
 
     $previous_membership_wicket_uuid = '';
     if(!empty($membership['previous_membership_post_id'])) {
@@ -1628,7 +2448,11 @@ function get_item_data ( $other_data, $cart_item ) {
    *
    * Status (delayed / active / grace_period / expired) is derived from now against the
    * start, end and expiry dates, unless the incoming status is cancelled. Missing dates
-   * fall back to the stored meta. Also refreshes the stored autorenew status.
+   * fall back to the stored meta. Grace period needs grace days above 0: the incoming
+   * membership_grace_period_days is used first, then the stored meta. Also refreshes the
+   * stored autorenew status.
+   *
+   * @see atlas://packages/wicket-wp-memberships/bugfix/grace-status-expired-on-admin-save.md
    *
    * @param  int   $membership_post_id  The wicket_membership post ID.
    * @param  array $meta_data           Meta fields to write; only the fields being changed.
@@ -1665,7 +2489,13 @@ function get_item_data ( $other_data, $cart_item ) {
           $expiry_at = strtotime( "+{$grace_period_days} days", $ends_at );
         }
       }
-      $grace_period_days = isset( $grace_period_days ) ? $grace_period_days : (int) get_post_meta( $membership_post_id, 'membership_grace_period_days', true );
+      // Creation and import never store grace days on the post, so the caller's value
+      // wins; the post meta is only the fallback.
+      if ( ! isset( $grace_period_days ) ) {
+        $grace_period_days = isset( $meta_data['membership_grace_period_days'] )
+          ? (int) $meta_data['membership_grace_period_days']
+          : (int) get_post_meta( $membership_post_id, 'membership_grace_period_days', true );
+      }
 
       if ( $starts_at && $ends_at ) {
         if ( $now < $starts_at ) {
@@ -1702,7 +2532,7 @@ function get_item_data ( $other_data, $cart_item ) {
     $customer_meta = get_user_meta( $user_id, '_wicket_membership_'.$membership_post_id );
     if( empty( $customer_meta ) || empty( $customer_meta[0]['membership_post_id']) ) {
       $customer_meta_array = Helper::get_post_meta( $membership_post_id );
-      update_user_meta( $user_id, '_wicket_membership_'.$membership_post_id, json_encode( $customer_meta_array) );
+      Helper::update_json_meta( 'user', $user_id, '_wicket_membership_'.$membership_post_id, $customer_meta_array );
     }
     return $return;
   }
@@ -1727,7 +2557,19 @@ function get_item_data ( $other_data, $cart_item ) {
   }
 
   /**
-   * Create the WP Membership Record
+   * Create the WP Membership Record.
+   *
+   * Also stamps the new membership post ID on the subscription item as
+   * `_membership_post_id_renew`, so the next renewal order of that subscription renews it.
+   *
+   * @see Membership_Controller::wicket_update_subscription_meta_membership_post_id()
+   * @see atlas://packages/wicket-wp-memberships/engineering/subscription-renewal-flow.md
+   *
+   * @param array      $membership             Membership data from the processed order.
+   * @param string     $membership_wicket_uuid MDP membership UUID.
+   * @param bool       $skip_approval          True to skip the tier approval step.
+   *
+   * @return int Membership post ID (the existing record when one matches); 0 when the insert fails.
    */
   public function create_local_membership_record( $membership, $membership_wicket_uuid, $skip_approval = false ) {
     //Utilities::wc_log_mship_error(['create_local_membership_record', $membership, $membership_wicket_uuid, $skip_approval]);
@@ -1766,9 +2608,11 @@ function get_item_data ( $other_data, $cart_item ) {
       'user_last_name' => $membership['membership_wp_user_last_name'] ?? '',
       'user_email' => $membership['membership_wp_user_email'],
       'membership_user_uuid' => $membership['membership_user_uuid'],
-      'membership_parent_order_id' => $membership['membership_parent_order_id'],
-      'membership_product_id' => $membership['membership_product_id'],
-      'membership_subscription_id' => $membership['membership_subscription_id'],
+      // Woo-less flows (MDP webhook sync, CSV import, test seeds) create
+      // memberships with no order/product/subscription context.
+      'membership_parent_order_id' => $membership['membership_parent_order_id'] ?? null,
+      'membership_product_id' => $membership['membership_product_id'] ?? null,
+      'membership_subscription_id' => $membership['membership_subscription_id'] ?? null,
       'previous_membership_post_id' => $membership['previous_membership_post_id'] ?? '',
       Autorenew_Sync::META_KEY_RESULT => $membership['membership_is_autorenew'] ?? null,
       Autorenew_Sync::META_KEY_REASON => $membership['membership_is_autorenew_reason'] ?? '',
@@ -1831,19 +2675,19 @@ function get_item_data ( $other_data, $cart_item ) {
 
     if( !empty( $membership['membership_parent_order_id'] )) {
       $order_meta = get_post_meta( $membership['membership_parent_order_id'], '_wicket_membership_'.$membership['membership_product_id'] );
-      $order_meta_array = json_decode( $order_meta[0], true);
+      $order_meta_array = json_decode( $order_meta[0] ?? '', true) ?? [];
       $order_meta_array['membership_post_id'] = $membership_post;
       $order_meta_array['membership_wicket_uuid'] = $membership_wicket_uuid;
-      update_post_meta( $membership['membership_parent_order_id'], '_wicket_membership_'.$membership['membership_product_id'], json_encode( $order_meta_array) );
+      Helper::update_json_meta( 'post', $membership['membership_parent_order_id'], '_wicket_membership_'.$membership['membership_product_id'], $order_meta_array );
       $customer_meta_array['membership_parent_order_id'] = $membership['membership_parent_order_id'];
     }
 
     if( !empty( $membership['membership_subscription_id'] )) {
       $subscription_meta = get_post_meta( $membership['membership_subscription_id'], '_wicket_membership_'.$membership['membership_product_id'] );
-      $subscription_meta_array = json_decode( $subscription_meta[0], true);
+      $subscription_meta_array = json_decode( $subscription_meta[0] ?? '', true) ?? [];
       $subscription_meta_array['membership_post_id'] = $membership_post;
       $subscription_meta_array['membership_wicket_uuid'] = $membership_wicket_uuid;
-      update_post_meta( $membership['membership_subscription_id'], '_wicket_membership_'.$membership['membership_product_id'], json_encode( $subscription_meta_array) );
+      Helper::update_json_meta( 'post', $membership['membership_subscription_id'], '_wicket_membership_'.$membership['membership_product_id'], $subscription_meta_array );
       $customer_meta_array['membership_subscription_id'] = $membership['membership_subscription_id'];
       $this->wicket_update_subscription_meta_membership_post_id( $membership_post, $membership, true );
     }
@@ -1859,7 +2703,7 @@ function get_item_data ( $other_data, $cart_item ) {
     $customer_meta_array['membership_post_id'] = $membership_post;
     $customer_meta_array['membership_tier_post_id'] = $membership['membership_tier_post_id'];
     $customer_meta_array['membership_wicket_uuid'] = $membership_wicket_uuid;
-    update_user_meta( $membership['user_id'], '_wicket_membership_'.$membership_post, json_encode( $customer_meta_array) );
+    Helper::update_json_meta( 'user', $membership['user_id'], '_wicket_membership_'.$membership_post, $customer_meta_array );
     return $membership_post;
   }
 
@@ -1873,6 +2717,7 @@ function get_item_data ( $other_data, $cart_item ) {
    * If we are reusing the same subscription we need to change it from the last post id from the last renewal to the current one
    *
    * @see Helper::is_in_membership_category()
+   * @see atlas://packages/wicket-wp-memberships/engineering/subscription-renewal-flow.md
    *
    * @param  int    $membership_post_id   Membership post ID to stamp on the subscription items.
    * @param  array  $membership           Membership data, including membership_subscription_id.
@@ -2004,7 +2849,7 @@ function get_item_data ( $other_data, $cart_item ) {
       'meta_query'     => array(
         array(
           'key'     => 'membership_parent_order_id',
-          'value'   => $membership['membership_parent_order_id'],
+          'value'   => $membership['membership_parent_order_id'] ?? null,
           'compare' => '='
         ),
         array(
@@ -2026,7 +2871,12 @@ function get_item_data ( $other_data, $cart_item ) {
           'key'     => 'membership_tier_uuid',
           'value'   => $membership['membership_tier_uuid'],
           'compare' => '='
-        )
+        ),
+        array(
+          'key'     => 'membership_status',
+          'value'   => [ Wicket_Memberships::STATUS_CANCELLED, Wicket_Memberships::STATUS_EXPIRED ],
+          'compare' => 'NOT IN',
+        ),
       )
     );
 
@@ -2125,16 +2975,154 @@ function get_item_data ( $other_data, $cart_item ) {
   }
 
   /**
-   * Build the renewal callouts (early renewal, grace period, pending approval) for a user.
+   * Build the grace-period renewal button URL for a subscription-renewal membership.
+   *
+   * The URL points to handle_grace_renewal_request() through admin-post.php. The nonce
+   * is bound to the membership post and the current user.
+   *
+   * @see Membership_Controller::handle_grace_renewal_request()
+   *
+   * @param int $membership_post_id Membership post ID.
+   *
+   * @return string admin-post.php URL with the action, membership post ID, and nonce.
+   */
+  public static function get_grace_renewal_url( int $membership_post_id ): string {
+    return add_query_arg( [
+      'action'             => self::GRACE_RENEWAL_ACTION,
+      'membership_post_id' => $membership_post_id,
+      '_wpnonce'           => wp_create_nonce( self::GRACE_RENEWAL_ACTION . '_' . $membership_post_id ),
+    ], admin_url( 'admin-post.php' ) );
+  }
+
+  /**
+   * Send the member to the payment page of their grace-period renewal order.
+   *
+   * Runs on the grace-period callout button click (admin_post). It reuses a payable
+   * (pending or failed) renewal order of the subscription when one exists, whatever the
+   * subscription status: an admin may have created that order with modified products and
+   * set the subscription back to active. Otherwise, inside the grace period, it creates
+   * the renewal order. In both cases the subscription is put on-hold first. A second click
+   * finds the order the first click created, so it adds no new order. Any failed check
+   * sends the member back to the page they came from.
+   *
+   * Does not write `_membership_post_id_renew`: the renewal process owns that item meta.
+   *
+   * @see Membership_Controller::get_grace_renewal_url()
+   * @see atlas://packages/wicket-wp-memberships/engineering/subscription-renewal-flow.md
+   *
+   * @return void Redirects and exits.
+   */
+  public static function handle_grace_renewal_request(): void {
+    $membership_post_id = isset( $_GET['membership_post_id'] ) ? absint( $_GET['membership_post_id'] ) : 0;
+    $back_url = wp_get_referer() ?: home_url( '/' );
+
+    $nonce = isset( $_GET['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ) : '';
+    if (
+      empty( $membership_post_id )
+      || ! wp_verify_nonce( $nonce, self::GRACE_RENEWAL_ACTION . '_' . $membership_post_id )
+      || (int) get_post_meta( $membership_post_id, 'user_id', true ) !== get_current_user_id()
+      || ! function_exists( 'wcs_get_subscription' )
+    ) {
+      wp_safe_redirect( $back_url );
+      exit;
+    }
+
+    $membership = array_map( fn( $values ) => $values[0], get_post_meta( $membership_post_id ) );
+    $subscription = \wcs_get_subscription( $membership['membership_subscription_id'] ?? 0 );
+    if ( empty( $subscription ) ) {
+      wp_safe_redirect( $back_url );
+      exit;
+    }
+
+    foreach ( $subscription->get_related_orders( 'all', 'renewal' ) as $renewal_order ) {
+      if ( $renewal_order->has_status( [ 'pending', 'failed' ] ) ) {
+        // WooCommerce Subscriptions refuses payment of a renewal order unless its
+        // subscription is on-hold or pending, and staff may have set it back to active.
+        if ( ! $subscription->has_status( 'on-hold' ) ) {
+          $subscription->update_status( 'on-hold', __( 'Membership plugin set subscription on-hold so its pending renewal order can be paid.', 'wicket-memberships' ) );
+        }
+        wp_safe_redirect( $renewal_order->get_checkout_payment_url() );
+        exit;
+      }
+    }
+
+    // A stale page can still show the button after the grace period ends; renewing then
+    // is no longer allowed, so no order is created.
+    $current_time = time();
+    if (
+      $current_time < strtotime( $membership['membership_ends_at'] ?? '' )
+      || $current_time >= strtotime( $membership['membership_expires_at'] ?? '' )
+    ) {
+      wp_safe_redirect( $back_url );
+      exit;
+    }
+
+    if ( ! $subscription->has_status( 'on-hold' ) ) {
+      $subscription->update_status( 'on-hold', __( 'Membership plugin set subscription on-hold generating a pending renewal order.', 'wicket-memberships' ) );
+    }
+    $renewal_order = \wcs_create_renewal_order( $subscription );
+    if ( ! $renewal_order instanceof \WC_Order ) {
+      Utilities::wc_log_mship_error( [ 'handle_grace_renewal_request: wcs_create_renewal_order failed', [
+        'membership_post_id' => $membership_post_id,
+        'subscription_id'    => $subscription->get_id(),
+      ] ] );
+      wp_safe_redirect( $back_url );
+      exit;
+    }
+
+    $parent_order = wc_get_order( $membership['membership_parent_order_id'] ?? 0 );
+    if ( ! empty( $parent_order ) ) {
+      $parent_order->add_order_note( 'Subscription renewal order ID#' . $renewal_order->get_id() . ' generated by Membership Plugin.' );
+    }
+
+    wp_safe_redirect( $renewal_order->get_checkout_payment_url() );
+    exit;
+  }
+
+  /**
+   * Send a logged-out click on the grace-period button to the login page.
+   *
+   * Runs on admin_post_nopriv: the member's session ended between loading the page and
+   * clicking. Without this, admin-post.php answers with an empty 400 page. After login the
+   * member returns to the page they came from, which shows a fresh button. The old nonce is
+   * bound to the ended session, so returning to the handler URL would fail its check.
+   *
+   * @see Membership_Controller::handle_grace_renewal_request()
+   *
+   * @return void Redirects and exits.
+   */
+  public static function handle_grace_renewal_request_logged_out(): void {
+    wp_safe_redirect( wp_login_url( wp_get_referer() ?: home_url( '/' ) ) );
+    exit;
+  }
+
+  /**
+   * Get Memberships in Renewal Periods.
+   *
+   * Builds the callout buckets the Account Centre renders for a member: `early_renewal`,
+   * `grace_period`, `pending_approval` and `switch`. Called directly by the ACC (not over REST), so
+   * the returned shape is a cross-plugin contract — every bucket key is always present, including on
+   * the `WICKET_MSHIP_DISABLE_RENEWALS` early return, so the consumer can read them unconditionally.
+   *
+   * `group_owner` is always empty (reserved). With `WICKET_MSHIP_SECTION_CALLOUT_SUPPRESSION`, section
+   * early-renewal and grace callouts drop when an active primary covers a later term (WWID-2837).
    *
    * Compares each membership's dates and subscription next-payment time against now to
    * decide which callout, if any, it belongs to, and skips ones autopay will renew.
+   * Each membership is judged on its own data and its own subscription only; per-membership
+   * loop state starts empty on every pass.
    * Emits HTML debug comments when WICKET_MEMBERSHIPS_DEBUG_ACC is set.
    *
-   * @param  int|null $user_id  WP user ID; defaults to the current user when null.
-   * @param  string   $status   Optional membership status to restrict the lookup to.
+   * Read-only for orders and subscription status: the grace-period subscription renewal
+   * button links to handle_grace_renewal_request(), which acts only on click.
    *
-   * @return array{early_renewal:array,grace_period:array,pending_approval:array,debug:array,membership_exists:array}
+   * @see atlas://packages/wicket-wp-memberships/engineering/subscription-renewal-flow.md
+   *
+   * @param  int|null $user_id  WP user to build callouts for; defaults to the current user.
+   * @param  string   $status   Optional membership_status filter; empty means the default set
+   *                            (active, delayed, grace_period, pending).
+   *
+   * @return array{early_renewal: array, grace_period: array, pending_approval: array, switch: array, group_owner: array, debug: array, membership_exists: array}
    */
   public function get_membership_callouts( $user_id = null, $status = "" ) {
     $membership_exists = [];
@@ -2143,6 +3131,8 @@ function get_item_data ( $other_data, $cart_item ) {
     $early_renewal = [];
     $grace_period = [];
     $pending_approval = [];
+    $switch = [];
+    $group_owner_callouts = [];
     $debug = [];
     $multi_tier_renewals = [];
     $tier_category_by_post_id = [];
@@ -2207,7 +3197,16 @@ function get_item_data ( $other_data, $cart_item ) {
     );
     $memberships = get_posts( $args );
     foreach( $memberships as &$membership) {
+      // Per-membership state. Each of these is set only on some paths through the loop and
+      // read later in the same pass, so without a reset a membership reads the previous
+      // membership's values: a free autorenewing subscription on one membership hid the
+      // renewal callout of the next membership that has no subscription.
       $membership_is_renewal = false;
+      $membership_data = [];
+      $callout = [];
+      $sub = null;
+      $is_autopay_enabled = false;
+      $renewal_link_url = null;
       $membership_data['ID'] = $membership->ID;
 
       $meta_data = get_post_meta( $membership->ID );
@@ -2219,7 +3218,7 @@ function get_item_data ( $other_data, $cart_item ) {
 
       //TODO: previous post ID may not exist on membership record and only be on order meta
       if(empty($membership->previous_membership_post_id)) {
-        $order_membership_meta = $this->get_membership_array_from_order_and_product_id( $membership_data['meta']['membership_parent_order_id'], $membership_data['meta']['membership_product_id']);
+        $order_membership_meta = $this->get_membership_array_from_order_and_product_id( $membership_data['meta']['membership_parent_order_id'] ?? null, $membership_data['meta']['membership_product_id'] ?? null );
         if(!empty($order_membership_meta['previous_membership_post_id'])) {
           $membership_is_renewal = $order_membership_meta['previous_membership_post_id'];
         }
@@ -2229,6 +3228,12 @@ function get_item_data ( $other_data, $cart_item ) {
 
       if ( $membership->membership_status == 'active' || $membership->membership_status == 'delayed') {
         $membership_exists[] = str_replace( [' ','-',','], '', strToLower($membership->membership_tier_name));
+      }
+
+      // Group-linked individual memberships are handled via bundle owner callouts below.
+      $bundle_id = (int) get_post_meta( $membership->ID, 'membership_bundle_id', true );
+      if ( $bundle_id > 0 ) {
+        continue;
       }
 
       $membership_json_data = $this->get_membership_array_from_user_meta_by_post_id( $membership->ID, $user_id );
@@ -2262,6 +3267,49 @@ function get_item_data ( $other_data, $cart_item ) {
 
       $membership_data['next_tier'] = false;
       $membership_data['form_page'] = false;
+
+      // --- Self-serve switch callout (Track B, B3) ---
+      // $membership_data is reused across loop iterations, so clear both destination keys first —
+      // same reason the subscription_renewal key is unset below. Guarantees exactly one destination
+      // key per emitted entry and stops a switch-enabled membership leaking its destination onto the
+      // next membership's early_renewal/grace_period entry.
+      unset( $membership_data['switch_target'], $membership_data['switch_form_page'] );
+      // Status is checked explicitly against ACTIVE because the query above deliberately returns a
+      // broader set (active/delayed/grace/pending). Switching is offered on active memberships only.
+      // This runs BEFORE the renewal-specific `continue`s further down (autopay, already-renewed,
+      // form-page/next-tier skips) so that every active switch-enabled membership yields an entry
+      // regardless of where it sits in its renewal cycle.
+      if ( $membership->membership_status == Wicket_Memberships::STATUS_ACTIVE
+           && $Membership_Tier->is_self_serve_switch_enabled() ) {
+        // Config is read live from the CURRENT tier, never snapshotted onto the membership, so an
+        // admin toggling switching on or off takes effect immediately for existing memberships.
+        if ( $Membership_Tier->get_switch_type() === 'specific_tier' ) {
+          $membership_data['switch_target'] = [
+            'product_id'   => (int) $Membership_Tier->get_switch_target_product_id(),
+            // A simple-subscription target has no variation; the accessor returns false, which the
+            // cast turns into the 0 the contract specifies.
+            'variation_id' => (int) $Membership_Tier->get_switch_target_variation_id(),
+          ];
+        } elseif ( $Membership_Tier->get_switch_type() === 'form_flow' ) {
+          $switch_form_flow_page_id = $Membership_Tier->get_switch_form_flow_page_id();
+          $membership_data['switch_form_page'] = [
+            'title'     => get_the_title( $switch_form_flow_page_id ),
+            'permalink' => get_permalink( $switch_form_flow_page_id ),
+            'page_id'   => $switch_form_flow_page_id,
+          ];
+        }
+
+        $switch[] = [
+          'membership' => $membership_data,
+          'callout'    => [
+            'type'         => 'switch',
+            'header'       => $Membership_Tier->get_switch_callout_header( $iso_code ),
+            'content'      => $Membership_Tier->get_switch_callout_content( $iso_code ),
+            'button_label' => $Membership_Tier->get_switch_callout_button_label( $iso_code ),
+          ],
+        ];
+      }
+      // --- end self-serve switch callout ---
 
       if ( $membership->membership_status == 'pending') {
         $callout['type'] = 'pending_approval';
@@ -2365,55 +3413,48 @@ function get_item_data ( $other_data, $cart_item ) {
         }
       }
 
-      unset($membership_data['subscription_renewal']);
       if(!empty($next_tier_subscription_renewal)) {
         $the_order = null;
         //We are using subscription renewals to maintain the membership
         if ( ! function_exists( 'wcs_get_subscription' ) ) {
           continue;
         }
-        $current_subscription = \wcs_get_subscription( $membership_json_data['membership_subscription_id'] );
+        // The membership post meta is the one source of the subscription ID for this branch,
+        // the autopay check above, and handle_grace_renewal_request().
+        $current_subscription = \wcs_get_subscription( $membership_data['meta']['membership_subscription_id'] ?? 0 );
         if(empty($current_subscription)) {
           continue;
         }
-        $renewal_orders = $current_subscription->get_related_orders('renewal');
-        foreach ($renewal_orders as $order_id) {
-          $the_order = wc_get_order($order_id);
-          $order_status = $the_order->get_status();
-          $subscription_status = $current_subscription->get_status();
-          if(($order_status == 'pending' || $order_status == 'failed') && $subscription_status == 'on-hold') {
-            $renewal_link_url = $the_order->get_checkout_payment_url();
-            break;
-          }
-        }
-
-        if( empty($renewal_link_url) && strtotime($membership_data['meta']['membership_ends_at']) > $current_time ) {
-          $renewal_link_url = \wcs_get_early_renewal_url( $current_subscription );
-          // Extract just the query string variables from the URL
-          $query_string = '';
-          if ($renewal_link_url) {
-            $parts = parse_url($renewal_link_url);
-            if (isset($parts['query'])) {
-              $query_string = $parts['query'];
-            }
-          }
-          $renewal_link_url = wc_get_cart_url() . '?' . $query_string;
-          $this->wicket_update_subscription_meta_membership_post_id(  $membership_data['ID'], $membership_data['meta'] );
-        } elseif( empty($renewal_link_url) && $current_time < strtotime($membership_data['meta']['membership_expires_at']) /* !empty( $the_order) /*&& $the_order->ID != $membership_data['meta']['membership_parent_order_id']*/) {
-          //$the_order->update_status('on-hold', __('Order status changed generating a pending renewal order.'));
-          $current_subscription->update_status('on-hold', __('Membership plugin set subscription on-hold generating a pending renewal order.'));
-          \wcs_create_renewal_order($current_subscription);
+        if( strtotime($membership_data['meta']['membership_ends_at']) > $current_time ) {
           $renewal_orders = $current_subscription->get_related_orders('renewal');
           foreach ($renewal_orders as $order_id) {
             $the_order = wc_get_order($order_id);
-            $parent_order = wc_get_order($membership_data['meta']['membership_parent_order_id']);
-            if(!empty($parent_order)) {
-              $parent_order->add_order_note("Subscription renewal order ID#".$order_id->get_id()." generated by Membership Plugin.");
+            $order_status = $the_order->get_status();
+            $subscription_status = $current_subscription->get_status();
+            if(($order_status == 'pending' || $order_status == 'failed') && $subscription_status == 'on-hold') {
+              $renewal_link_url = $the_order->get_checkout_payment_url();
+              break;
             }
-            break;
           }
-          $renewal_link_url = $the_order->get_checkout_payment_url();
-          $this->wicket_update_subscription_meta_membership_post_id(  $membership_data['ID'], $membership_data['meta'] );
+
+          if( empty($renewal_link_url) ) {
+            $renewal_link_url = \wcs_get_early_renewal_url( $current_subscription );
+            // Extract just the query string variables from the URL
+            $query_string = '';
+            if ($renewal_link_url) {
+              $parts = parse_url($renewal_link_url);
+              if (isset($parts['query'])) {
+                $query_string = $parts['query'];
+              }
+            }
+            $renewal_link_url = wc_get_cart_url() . '?' . $query_string;
+            $this->wicket_update_subscription_meta_membership_post_id(  $membership_data['ID'], $membership_data['meta'] );
+          }
+        } elseif( $current_time < strtotime($membership_data['meta']['membership_expires_at']) ) {
+          // Grace period: the callout renders on every Account Centre load, including staff
+          // "Switch To" visits, so it always links to the handler. Finding or creating the
+          // renewal order waits for the member to click the button.
+          $renewal_link_url = self::get_grace_renewal_url( (int) $membership_data['ID'] );
         }
 
         $membership_data['subscription_renewal'] = [
@@ -2421,8 +3462,8 @@ function get_item_data ( $other_data, $cart_item ) {
           'permalink' => $renewal_link_url,
         ];
         //if we have a subcription_id and renewing into the same tier we pass the subscription to the renewal callout
-        if( !empty( $membership_json_data['membership_subscription_id'] ) && $next_tier_id == $membership_json_data['membership_tier_post_id'] ) {
-          $membership_data['next_tier']['next_subscription_id'] = $membership_json_data['membership_subscription_id'];
+        if( !empty( $membership_data['meta']['membership_subscription_id'] ) && $next_tier_id == $membership_json_data['membership_tier_post_id'] ) {
+          $membership_data['next_tier']['next_subscription_id'] = $membership_data['meta']['membership_subscription_id'];
         }
       } else if( !empty($next_tier_form_page_id) ) {
         //we are using a form page flow to renew the membership
@@ -2450,7 +3491,7 @@ function get_item_data ( $other_data, $cart_item ) {
         //If we are not going to a page we can fallback to use all products as links
         $next_tier = new Membership_Tier( $next_tier_id );
         $membership_data['next_tier'] = $next_tier->tier_data;
-        $membership_data['next_tier']['next_product_id'] = $membership_json_data['membership_product_id'];
+        $membership_data['next_tier']['next_product_id'] = $membership_json_data['membership_product_id'] ?? null;
         //if it is *NOT* renewing into the same tier then account center will SHOW A DIRECT add_to_cart FOR EACH PRODUCT assigned to the next tier
         //TODO: This may be identified as a bug but it is a result of the rules we have been given
         //Multiple products assign to a tier vs. assigning this tier to be a sequential next tier for callout
@@ -2522,8 +3563,24 @@ function get_item_data ( $other_data, $cart_item ) {
     }
     unset( $membership );
 
+    // Group owner callouts are independent of individual membership posts — a bundle
+    // owner may own a bundle without having a linked individual membership post.
+    $owner_callouts = Membership_Bundle::get_owner_callouts( $user_id );
+    $early_renewal    = array_merge( $early_renewal,    $owner_callouts['early_renewal']    ?? [] );
+    $grace_period     = array_merge( $grace_period,     $owner_callouts['grace_period']     ?? [] );
+    $pending_approval = array_merge( $pending_approval, $owner_callouts['pending_approval'] ?? [] );
+
+    // Independent kill switch for the switch callout: an Account Centre build that predates the
+    // switch consumer renders the bucket's copy but cannot build its button, so this lets a site
+    // suppress it without also disabling renewals. The key is still emitted (empty) either way.
+    if(!empty($_ENV['WICKET_MSHIP_DISABLE_SWITCH'])) {
+      $switch = [];
+    }
+
     if(!empty($_ENV['WICKET_MSHIP_DISABLE_RENEWALS'])) {
-      return ['early_renewal' => [], 'grace_period' => [], 'pending_approval' => [], 'debug' => $debug, 'membership_exists' => $membership_exists ];
+      // Switching is not a renewal, but the key is still emitted (empty) so the ACC can read the
+      // bucket unconditionally on both return paths.
+      return ['early_renewal' => [], 'grace_period' => [], 'pending_approval' => [], 'switch' => [], 'group_owner' => [], 'debug' => $debug, 'membership_exists' => $membership_exists ];
     }
 
     if( !empty( $_ENV['WICKET_MSHIP_SECTION_CALLOUT_SUPPRESSION'] ) ) {
@@ -2537,7 +3594,7 @@ function get_item_data ( $other_data, $cart_item ) {
       );
     }
 
-    return ['early_renewal' => $early_renewal, 'grace_period' => $grace_period, 'pending_approval' => $pending_approval, 'debug' => $debug, 'membership_exists' => $membership_exists ];
+    return ['early_renewal' => $early_renewal, 'grace_period' => $grace_period, 'pending_approval' => $pending_approval, 'switch' => $switch, 'group_owner' => [], 'debug' => $debug, 'membership_exists' => $membership_exists ];
   }
 
   /**
@@ -2635,7 +3692,7 @@ function get_item_data ( $other_data, $cart_item ) {
     }
   }
 
-  public function get_members_list_group_by_filter($groupby){
+  public function get_members_list_bundle_by_filter($groupby){
     global $wpdb;
     return $wpdb->postmeta . '.meta_value ';
   }
@@ -2701,11 +3758,17 @@ function get_item_data ( $other_data, $cart_item ) {
     remove_filter( 'posts_orderby', [ $this, 'get_members_list_last_name_orderby' ] );
 
     $key_map     = $this->get_meta_map_for_posts( $all_ids, $group_key );
+    // get_members_list() drops individual rows whose WP user is gone, so they must
+    // not count toward the total or take a page slot either.
+    $existing_users = ( $group_key === 'user_id' ) ? $this->get_existing_user_ids( $key_map ) : null;
     $seen_keys   = [];
     $ordered_ids = [];
     foreach ( $all_ids as $id ) {
       $key = $key_map[ $id ] ?? '';
       if ( $key === '' || isset( $seen_keys[ $key ] ) ) {
+        continue;
+      }
+      if ( $existing_users !== null && ! isset( $existing_users[ (int) $key ] ) ) {
         continue;
       }
       $seen_keys[ $key ] = true;
@@ -2757,6 +3820,30 @@ function get_item_data ( $other_data, $cart_item ) {
   }
 
   /**
+   * Find which of the given user IDs still exist as WP users.
+   *
+   * @param  array<int, string> $key_map  Map of post ID to user_id meta value.
+   *
+   * @return array<int, true>  Existing user IDs as keys.
+   *
+   * @see    get_deduplicated_member_ids()
+   * @global \wpdb $wpdb
+   */
+  private function get_existing_user_ids( array $key_map ) {
+    global $wpdb;
+    $user_ids = array_values( array_unique( array_filter( array_map( 'intval', $key_map ) ) ) );
+    $existing = [];
+    // Chunked so the generated IN() list stays well within max_allowed_packet.
+    foreach ( array_chunk( $user_ids, 5000 ) as $chunk ) {
+      $ids = implode( ',', $chunk );
+      foreach ( $wpdb->get_col( "SELECT ID FROM {$wpdb->users} WHERE ID IN ({$ids})" ) as $user_id ) {
+        $existing[ (int) $user_id ] = true;
+      }
+    }
+    return $existing;
+  }
+
+  /**
    * Fetch every membership's tier UUID and status, grouped by user or org key.
    *
    * Replaces a per-result-row WP_Query that ran with posts_per_page => -1. The
@@ -2804,6 +3891,80 @@ function get_item_data ( $other_data, $cart_item ) {
       $grouped[ $row->group_key ][] = [
         'uuid'   => $row->tier_uuid,
         'status' => $row->membership_status,
+      ];
+    }
+    return $grouped;
+  }
+
+  /**
+   * Published bundles each user's memberships belong to, as name/status pairs.
+   *
+   * The status is the user's own membership status within that bundle, not the
+   * bundle's status. When a user holds several memberships in one bundle the entry
+   * reflects the newest one that passes the status filter.
+   *
+   * One query for the whole page; newest membership first, one entry per bundle.
+   * By default every membership counts, whatever its status. Pass $membership_statuses
+   * to keep only bundles the user holds a membership in with one of those statuses.
+   * Removing a member cancels their seat but leaves its membership_bundle_id meta in
+   * place, so callers that show current bundles should pass the live statuses.
+   *
+   * @param  array      $user_ids             User IDs keyed by membership post ID.
+   * @param  array|null $membership_statuses  Membership statuses to include, e.g.
+   *                                          [ 'active', 'grace_period' ]. Null (default)
+   *                                          applies no status filter.
+   * @return array<string, array<int, array{name: string, status: string}>>  Keyed by user ID.
+   */
+  private function get_membership_bundles_by_user_ids( array $user_ids, ?array $membership_statuses = null ) {
+    global $wpdb;
+    $user_ids = array_values( array_unique( array_filter( $user_ids, function ( $id ) {
+      return $id !== '' && $id !== null;
+    } ) ) );
+    if ( empty( $user_ids ) ) {
+      return [];
+    }
+    $placeholders = implode( ',', array_fill( 0, count( $user_ids ), '%s' ) );
+    $status_clause = '';
+    $status_args   = [];
+    if ( null !== $membership_statuses ) {
+      $status_args = array_values( $membership_statuses );
+      // An empty list can match nothing, and IN () is invalid SQL.
+      if ( empty( $status_args ) ) {
+        return [];
+      }
+      $status_clause = 'AND mstat.meta_value IN (' . implode( ',', array_fill( 0, count( $status_args ), '%s' ) ) . ')';
+    }
+    $sql = $wpdb->prepare(
+      "SELECT uid.meta_value AS user_id,
+              b.ID AS bundle_id,
+              b.post_title AS bundle_name,
+              mstat.meta_value AS membership_status
+         FROM {$wpdb->posts} p
+         INNER JOIN {$wpdb->postmeta} uid ON uid.post_id = p.ID AND uid.meta_key = 'user_id'
+         INNER JOIN {$wpdb->postmeta} bid ON bid.post_id = p.ID AND bid.meta_key = 'membership_bundle_id'
+         INNER JOIN {$wpdb->posts} b      ON b.ID = bid.meta_value AND b.post_type = %s AND b.post_status = 'publish'
+         LEFT JOIN  {$wpdb->postmeta} mstat ON mstat.post_id = p.ID AND mstat.meta_key = 'membership_status'
+        WHERE p.post_type = %s
+          AND p.post_status = 'publish'
+          {$status_clause}
+          AND uid.meta_value IN ({$placeholders})
+        ORDER BY p.post_date DESC, p.ID ASC",
+      array_merge(
+        [ Helper::get_membership_bundle_cpt_slug(), $this->membership_cpt_slug ],
+        $status_args,
+        $user_ids
+      )
+    );
+    $grouped = [];
+    $seen    = [];
+    foreach ( $wpdb->get_results( $sql ) as $row ) {
+      if ( isset( $seen[ $row->user_id ][ $row->bundle_id ] ) ) {
+        continue;
+      }
+      $seen[ $row->user_id ][ $row->bundle_id ] = true;
+      $grouped[ $row->user_id ][] = [
+        'name'   => $row->bundle_name,
+        'status' => (string) $row->membership_status,
       ];
     }
     return $grouped;
@@ -2923,7 +4084,7 @@ function get_item_data ( $other_data, $cart_item ) {
 
     if( ! empty( $filter ) ) {
       foreach($filter as $key => $val) {
-        if( in_array( $key,  ['membership_status', 'membership_tier'] )) {
+        if( in_array( $key, ['membership_status', 'membership_tier', 'membership_bundle_id', 'membership_tier_name'] )) {
           if( $key == 'membership_tier' ) {
             $key = 'membership_tier_uuid';
           }
@@ -2971,6 +4132,19 @@ function get_item_data ( $other_data, $cart_item ) {
     // Tier/status pairs for every row on this page, fetched in one query rather
     // than one unbounded WP_Query per row.
     $tiers_by_key = $this->get_membership_tiers_by_group_key( $group_key, $page_keys );
+
+    // Bundles each individual row's user currently belongs to, also in one query.
+    // Live statuses only, like the Tier(s) column: a removed member's cancelled seat
+    // keeps its bundle link and must not keep the bundle on the row.
+    $bundles_by_key = ( $type === 'organization' ) ? [] : $this->get_membership_bundles_by_user_ids(
+      $page_keys,
+      [
+        Wicket_Memberships::STATUS_ACTIVE,
+        Wicket_Memberships::STATUS_DELAYED,
+        Wicket_Memberships::STATUS_GRACE,
+        Wicket_Memberships::STATUS_PENDING,
+      ]
+    );
 
     foreach ( $page_posts as $tier ) {
       $tier_meta = get_post_meta( $tier->ID );
@@ -3027,73 +4201,90 @@ function get_item_data ( $other_data, $cart_item ) {
       if ( ! empty( $tiers_by_key[ $row_key ] ) ) {
         $tier->user->all_membership_tiers = $tiers_by_key[ $row_key ];
       }
+      if ( $type != 'organization' ) {
+        $tier->user->all_membership_bundles = $bundles_by_key[ $row_key ] ?? [];
+      }
       $members_list[] = $tier;
     }
     return [ 'results' => $members_list, 'page' => $page, 'posts_per_page' => $posts_per_page, 'count' => $total_unique ];
   }
 
+  /**
+   * Get every MDP tier's name and, optionally, its local membership count.
+   *
+   * Backs GET /membership_tier_info. The tier list page, the config tier list,
+   * the tier editor and the member list all read from this, keyed by tier UUID.
+   *
+   * Counts come from one grouped SQL query instead of loading every membership
+   * post and its meta: the old approach scaled with total memberships and ran
+   * once per tier row, which made the tier list page crawl on large sites.
+   *
+   * @see atlas://packages/wicket-wp-memberships.md
+   *
+   * @param array $tier_uuids Ignored. Every MDP tier is always returned; kept so
+   *                          existing callers keep working.
+   * @param array $properties Extra properties to include. Supports 'count'.
+   *
+   * @return array{tier_data: array<string, array{name: mixed, count?: int}>}
+   */
   public static function get_tier_info( $tier_uuids, $properties = [] ) {
-    $self = new self();
-    $mship_tier_array = [];
-    if(! is_array( $properties ) ) {
+    global $wpdb;
+
+    if ( ! is_array( $properties ) ) {
       $properties = [];
     }
-    $alltiers = get_individual_memberships();
-    $all_tiers = array_reduce($alltiers['data'], function($acc, $item) {
-      $acc[$item['id']] = $item;
-      return $acc;
-    }, []);
-    //if(! is_array( $tier_uuids ) ) {
-      $tier_uuids = array_keys($all_tiers);
-    //}
-    if( in_array( 'count', $properties ) ) {
-      $args = array(
-        'post_type' => $self->membership_cpt_slug,
-        'post_status' => 'publish',
-        'posts_per_page' => -1,
-      );
-        $args['meta_query'] = array(
-          'relation' => 'OR',
-      );
 
-      foreach ($tier_uuids as $tier_uuid) {
-          $tier_arg = array(
-              'key'     => 'membership_tier_uuid',
-              'value'   => $tier_uuid,
-              'compare' => '='
-          );
-          $args['meta_query'][] = $tier_arg;
-      }
-      $tiers = new \WP_Query( $args );
-      foreach( $tiers->posts as $tier ) {
-        $tier_meta = get_post_meta( $tier->ID );
-        $tier->meta = array_map( function( $item ) {
-            return $item[0];
-        }, $tier_meta);
-      }
+    $all_tiers = [];
+    $mdp_tiers = get_individual_memberships();
+    foreach ( $mdp_tiers['data'] ?? [] as $item ) {
+      $all_tiers[ $item['id'] ] = $item;
     }
-    foreach( $tiers->posts as $tier ) {
-      $mship_tier_array[ $tier->meta['membership_tier_uuid'] ]['name']  = $all_tiers[ $tier->meta['membership_tier_uuid'] ]['attributes']['name'];
-      if( in_array( 'count', $properties ) ) {
-        if( ! isset( $mship_tiers[$tier->meta['membership_tier_uuid']] )) {
-          $mship_tiers[$tier->meta['membership_tier_uuid']] = 0;
-        }
-        $mship_tiers[$tier->meta['membership_tier_uuid']] = $mship_tiers[$tier->meta['membership_tier_uuid']] + 1;
-        $mship_tier_array[ $tier->meta['membership_tier_uuid'] ]['count'] = $mship_tiers[ $tier->meta['membership_tier_uuid']];
+
+    $counts = [];
+    if ( in_array( 'count', $properties, true ) ) {
+      $rows = $wpdb->get_results( $wpdb->prepare(
+        "SELECT pm.meta_value AS tier_uuid, COUNT( DISTINCT p.ID ) AS member_count
+          FROM {$wpdb->posts} p
+          INNER JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID AND pm.meta_key = 'membership_tier_uuid'
+          WHERE p.post_type = %s AND p.post_status = 'publish'
+          GROUP BY pm.meta_value",
+        Helper::get_membership_cpt_slug()
+      ) );
+
+      foreach ( $rows as $row ) {
+        $counts[ $row->tier_uuid ] = (int) $row->member_count;
       }
     }
 
-    foreach( $all_tiers as $key => $tier_item ) {
-      if( ! array_key_exists( $key, $mship_tier_array ) && in_array( $key, $tier_uuids )) {
-        $mship_tier_array[ $key ]['name'] = $tier_item['attributes']['name'];
-        if( in_array( 'count', $properties ) ) {
-          $mship_tier_array[ $key ]['count'] = 0;
-        }
+    $mship_tier_array = [];
+    foreach ( $all_tiers as $uuid => $tier_item ) {
+      $mship_tier_array[ $uuid ]['name'] = $tier_item['attributes']['name'];
+      if ( in_array( 'count', $properties, true ) ) {
+        $mship_tier_array[ $uuid ]['count'] = $counts[ $uuid ] ?? 0;
       }
     }
-    return ['tier_data' => $mship_tier_array];
+
+    return [ 'tier_data' => $mship_tier_array ];
   }
 
+
+  public static function get_bundle_info( $bundle_ids ) {
+    $bundle_data = [];
+    $bundle_ids  = array_filter( array_map( 'intval', (array) $bundle_ids ) );
+    if ( empty( $bundle_ids ) ) {
+      return [ 'bundle_data' => $bundle_data ];
+    }
+    $posts = get_posts( [
+      'post_type'      => Helper::get_membership_bundle_cpt_slug(),
+      'post_status'    => 'publish',
+      'posts_per_page' => -1,
+      'post__in'       => $bundle_ids,
+    ] );
+    foreach ( $posts as $post ) {
+      $bundle_data[ $post->ID ] = [ 'name' => $post->post_title ];
+    }
+    return [ 'bundle_data' => $bundle_data ];
+  }
 
   public static function get_org_info( $org_uuids, $properties = [] ) {
     $self = new self();
@@ -3212,10 +4403,10 @@ function get_item_data ( $other_data, $cart_item ) {
     }
 
     //tiers assigned to membership records as filters
-    add_filter('posts_groupby', [ $this, 'get_members_list_group_by_filter' ]);
+    add_filter('posts_groupby', [ $this, 'get_members_list_bundle_by_filter' ]);
     $args['meta_key'] = 'membership_tier_uuid';
     $tiers = new \WP_Query( $args );
-    remove_filter('posts_groupby', [ $this, 'get_members_list_group_by_filter' ]);
+    remove_filter('posts_groupby', [ $this, 'get_members_list_bundle_by_filter' ]);
     foreach ($tiers->posts as $tier) {
       $filters['tiers'][] = [
         'value' => $tier->membership_tier_uuid
@@ -3223,10 +4414,10 @@ function get_item_data ( $other_data, $cart_item ) {
     }
 
     //status assigned to membership records as filters
-    add_filter('posts_groupby', [ $this, 'get_members_list_group_by_filter' ]);
+    add_filter('posts_groupby', [ $this, 'get_members_list_bundle_by_filter' ]);
     $args['meta_key'] = 'membership_status';
     $tiers = new \WP_Query( $args );
-    remove_filter('posts_groupby', [ $this, 'get_members_list_group_by_filter' ]);
+    remove_filter('posts_groupby', [ $this, 'get_members_list_bundle_by_filter' ]);
     foreach ($tiers->posts as $tier) {
       $filters['membership_status'][] = [
         'name' => $tier->membership_status,
@@ -3236,6 +4427,29 @@ function get_item_data ( $other_data, $cart_item ) {
     if( $type == 'organization' ) {
       // get locations assigned to membership records as filters???
     }
+
+    // bundles assigned to membership records as filters (individual only)
+    if ( $type === 'individual' ) {
+      add_filter('posts_groupby', [ $this, 'get_members_list_bundle_by_filter' ]);
+      $args['meta_key'] = 'membership_bundle_id';
+      $group_query = new \WP_Query( $args );
+      remove_filter('posts_groupby', [ $this, 'get_members_list_bundle_by_filter' ]);
+      foreach ( $group_query->posts as $post ) {
+        $bundle_id = $post->membership_bundle_id;
+        if ( ! empty( $bundle_id ) ) {
+          $bundle_name = (string) get_post_meta( (int) $bundle_id, 'membership_bundle_name', true );
+          if ( $bundle_name === '' ) {
+            $bundle_post = get_post( (int) $bundle_id );
+            $bundle_name = $bundle_post ? $bundle_post->post_title : "Bundle #{$bundle_id}";
+          }
+          $filters['bundles'][] = [
+            'value' => (string) $bundle_id,
+            'label' => $bundle_name,
+          ];
+        }
+      }
+    }
+
     set_transient( $cache_key, $filters, self::MEMBERS_FILTERS_TRANSIENT_TTL );
     return $filters;
   }
@@ -3345,6 +4559,11 @@ function get_item_data ( $other_data, $cart_item ) {
       'posts_per_page' => -1,
       'meta_query'     => array(
         'relation' => 'AND',
+        // Exclude bundle members — their lifecycle is managed by Membership_Bundle_Cron_Controller.
+        array(
+          'key'     => 'membership_bundle_id',
+          'compare' => 'NOT EXISTS',
+        ),
         array(
           'relation' => 'OR',
           array(
@@ -3403,6 +4622,11 @@ function get_item_data ( $other_data, $cart_item ) {
       'post_status' => 'publish',
       'posts_per_page' => -1,
       'meta_query'     => array(
+        // Exclude bundle members — their lifecycle is managed by Membership_Bundle_Cron_Controller.
+        array(
+          'key'     => 'membership_bundle_id',
+          'compare' => 'NOT EXISTS',
+        ),
         array(
           'key'     => 'membership_status',
           'value'   => Wicket_Memberships::STATUS_DELAYED,
@@ -3444,6 +4668,11 @@ function get_item_data ( $other_data, $cart_item ) {
       'post_status' => 'publish',
       'posts_per_page' => -1,
       'meta_query'     => array(
+        // Exclude bundle members — their lifecycle is managed by Membership_Bundle_Cron_Controller.
+        array(
+          'key'     => 'membership_bundle_id',
+          'compare' => 'NOT EXISTS',
+        ),
         array(
           'key'     => 'membership_status',
           'value'   => Wicket_Memberships::STATUS_ACTIVE,
@@ -3467,5 +4696,30 @@ function get_item_data ( $other_data, $cart_item ) {
     }
     Utilities::wc_log_mship_error( [ 'daily_membership_grace_period_hook', $membership_ends_at, $memberships_updated ] );
     return count($memberships);
+  }
+
+  /**
+   * Check if a membership belongs to a membership bundle.
+   *
+   * @param int $membership_post_id
+   * @return bool
+   */
+  public function is_membership_bundle( $membership_post_id ) {
+    $bundle_id = get_post_meta( $membership_post_id, 'membership_bundle_id', true );
+    return !empty( $bundle_id );
+  }
+
+  /**
+   * Get the Membership_Bundle object for a membership, or false if not part of a bundle.
+   *
+   * @param int $membership_post_id
+   * @return Membership_Bundle|false
+   */
+  public function get_membership_bundle( $membership_post_id ) {
+    $bundle_id = get_post_meta( $membership_post_id, 'membership_bundle_id', true );
+    if ( empty( $bundle_id ) ) {
+      return false;
+    }
+    return new Membership_Bundle( $bundle_id );
   }
 }

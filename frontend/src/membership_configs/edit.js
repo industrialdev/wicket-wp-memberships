@@ -1,5 +1,6 @@
 import { __ } from "@wordpress/i18n";
 import { createRoot } from "react-dom/client";
+import { createPortal } from "react-dom";
 import apiFetch from "@wordpress/api-fetch";
 import { useState, useEffect } from "react";
 import { addQueryArgs } from "@wordpress/url";
@@ -22,7 +23,7 @@ import {
   DEFAULT_DATE_FORMAT,
   PLUGIN_SETTINGS,
   WC_PRODUCT_TYPES,
-} from "../constants";
+} from "../shared/constants";
 import he from "he";
 import {
   Wrap,
@@ -35,13 +36,26 @@ import {
   LabelWpStyled,
   ReactDatePickerStyledWrap,
   AppWrap,
-} from "../styled_elements";
+  GlobalDatePickerStyle,
+} from "../shared/styled_elements";
 import DatePicker from "react-datepicker";
 import moment from "moment-timezone";
 import MembershipConfigTiers from "./tiers";
-import { fetchWcProducts } from "../services/api";
+import { fetchWcProducts } from "../shared/services/api";
 import { Tooltip } from "react-tooltip";
 //import 'react-tooltip/dist/react-tooltip.css';
+
+// The Season Modal (.components-modal__frame / __content) clips its own overflow,
+// so a normally-positioned popper gets cut off at the modal's edge. Render it into
+// document.body instead — GlobalDatePickerStyle makes sure the portaled node
+// still picks up react-datepicker's CSS despite living outside AppWrap.
+const PopperPortal = ({ children }) => {
+  if (typeof document === "undefined") return children;
+  return createPortal(
+    <div style={{ position: "relative", zIndex: 999999 }}>{children}</div>,
+    document.body,
+  );
+};
 
 const CreateMembershipConfig = ({
   configCptSlug,
@@ -129,8 +143,34 @@ const CreateMembershipConfig = ({
         // 	end_date: ''
         // }
       ],
+      proration: {
+        enabled: false,
+        rate: "", // daily/weekly/monthly/quarterly/semi_annually/annually
+      },
     },
   });
+
+  // Configs saved before proration existed have no proration key; read them as off.
+  const proration = {
+    enabled: false,
+    rate: "",
+    ...(form.cycle_data.proration ?? {}),
+  };
+
+  /**
+   * Merge proration changes into the form's cycle data.
+   *
+   * @param {Object} changes Proration keys to overwrite.
+   */
+  const setProration = (changes) => {
+    setForm({
+      ...form,
+      cycle_data: {
+        ...form.cycle_data,
+        proration: { ...proration, ...changes },
+      },
+    });
+  };
 
   const [tempForm, setTempForm] = useState(form);
 
@@ -162,6 +202,15 @@ const CreateMembershipConfig = ({
       newErrors.push(
         __("Membership Configuration Name is required", "wicket-memberships"),
       );
+      isValid = false;
+    }
+
+    if (
+      form.cycle_data.cycle_type === "calendar" &&
+      proration.enabled === true &&
+      proration.rate === ""
+    ) {
+      newErrors.push(__("Proration Rate is required", "wicket-memberships"));
       isValid = false;
     }
 
@@ -349,7 +398,17 @@ const CreateMembershipConfig = ({
         status: "publish",
         renewal_window_data: form.renewal_window_data,
         late_fee_window_data: form.late_fee_window_data,
-        cycle_data: form.cycle_data,
+        cycle_data: {
+          ...form.cycle_data,
+          // The API rejects proration on anniversary cycles. Clearing it only here keeps
+          // the admin's choice if they switch the cycle back before saving.
+          proration: {
+            enabled:
+              form.cycle_data.cycle_type === "calendar" &&
+              proration.enabled === true,
+            rate: proration.rate,
+          },
+        },
         multi_tier_renewal: form.multi_tier_renewal,
       },
     })
@@ -897,6 +956,68 @@ const CreateMembershipConfig = ({
                       </tbody>
                     </table>
                   </FormFlex>
+
+                  {/* Proration */}
+                  <BorderedBox>
+                    {/* Stacked, not side by side: the checkbox help text would squeeze the select. */}
+                    <CheckboxControl
+                      checked={proration.enabled === true}
+                      label={__("Enable Proration", "wicket-memberships")}
+                      help={__(
+                        "Members who join mid-season pay only for the rest of the season. Their renewals charge full price.",
+                        "wicket-memberships",
+                      )}
+                      __nextHasNoMarginBottom={true}
+                      onChange={(value) => setProration({ enabled: value })}
+                    />
+                    <FormFlex>
+                      <FlexBlock>
+                        <CustomDisabled isDisabled={proration.enabled !== true}>
+                          <SelectControl
+                            label={__("Proration Rate", "wicket-memberships")}
+                            value={proration.rate}
+                            help={__(
+                              "Daily charges for the exact days left (pay for what you use). Weekly, Monthly, Quarterly, and Semi-Annually charge the full period the member joins in. Annually charges full price.",
+                              "wicket-memberships",
+                            )}
+                            __nextHasNoMarginBottom={true}
+                            onChange={(value) => setProration({ rate: value })}
+                            options={[
+                              {
+                                label: __("Select a rate", "wicket-memberships"),
+                                value: "",
+                                disabled: true,
+                              },
+                              {
+                                label: __("Daily (recommended)", "wicket-memberships"),
+                                value: "daily",
+                              },
+                              {
+                                label: __("Weekly", "wicket-memberships"),
+                                value: "weekly",
+                              },
+                              {
+                                label: __("Monthly", "wicket-memberships"),
+                                value: "monthly",
+                              },
+                              {
+                                label: __("Quarterly", "wicket-memberships"),
+                                value: "quarterly",
+                              },
+                              {
+                                label: __("Semi-Annually", "wicket-memberships"),
+                                value: "semi_annually",
+                              },
+                              {
+                                label: __("Annually", "wicket-memberships"),
+                                value: "annually",
+                              },
+                            ]}
+                          />
+                        </CustomDisabled>
+                      </FlexBlock>
+                    </FormFlex>
+                  </BorderedBox>
                 </>
               )}
             </BorderedBox>
@@ -1183,6 +1304,7 @@ const CreateMembershipConfig = ({
               paddingTop: "40px",
             }}
           >
+            <GlobalDatePickerStyle />
             <AppWrap>
               <form onSubmit={handleCreateSeasonSubmit}>
                 {Object.keys(seasonErrors).length > 0 && (
@@ -1234,16 +1356,13 @@ const CreateMembershipConfig = ({
                     </LabelWpStyled>
                     <ReactDatePickerStyledWrap>
                       <DatePicker
-                        popperPlacement="bottom"
+                        popperContainer={PopperPortal}
                         aria-label={__("Start Date", "wicket-memberships")}
                         dateFormat={DEFAULT_DATE_FORMAT}
                         showMonthDropdown
                         showYearDropdown
                         dropdownMode="select"
                         selected={getSeasonDatePickerValue(tempSeason.start_date)}
-                        popperProps={{
-                          zIndex: 25,
-                        }}
                         onChange={(value) => {
                           setTempSeason({
                             ...tempSeason,
@@ -1259,16 +1378,13 @@ const CreateMembershipConfig = ({
                     </LabelWpStyled>
                     <ReactDatePickerStyledWrap>
                       <DatePicker
-                        popperPlacement="bottom"
+                        popperContainer={PopperPortal}
                         aria-label={__("End Date", "wicket-memberships")}
                         dateFormat={DEFAULT_DATE_FORMAT}
                         showMonthDropdown
                         showYearDropdown
                         dropdownMode="select"
                         selected={getSeasonDatePickerValue(tempSeason.end_date)}
-                        popperProps={{
-                          zIndex: 25,
-                        }}
                         onChange={(value) => {
                           setTempSeason({
                             ...tempSeason,

@@ -5,6 +5,7 @@ namespace Wicket_Memberships;
 use Wicket_Memberships\Membership_Controller;
 use Wicket_Memberships\Utilities;
 use Wicket_Memberships\Helper;
+use Wicket_Memberships\Api_Key_Access;
 use Wicket_Memberships\Autorenew_Sync;
 
 /**
@@ -120,6 +121,11 @@ class Settings {
     Settings_Fields::wicket_mship_hide_subscription_resubscribe();
   }
 
+  /** @see Settings_Fields::wicket_mship_hide_subscription_renew_now() */
+  public static function wicket_mship_hide_subscription_renew_now() {
+    Settings_Fields::wicket_mship_hide_subscription_renew_now();
+  }
+
   /** @see Settings_Fields::wicket_mship_assign_subscription() */
   public static function wicket_mship_assign_subscription() {
     Settings_Fields::wicket_mship_assign_subscription();
@@ -133,6 +139,39 @@ class Settings {
   /** @see Settings_Fields::bypass_wicket() */
   public static function bypass_wicket() {
     Settings_Fields::bypass_wicket();
+  }
+
+  /** @see Settings_Fields::wicket_mship_enable_bundles() */
+  public static function wicket_mship_enable_bundles() {
+    Settings_Fields::wicket_mship_enable_bundles();
+  }
+
+  /** @see Settings_Fields::wicket_mship_bundles_manage_page_id() */
+  public static function wicket_mship_bundles_manage_page_id() {
+    Settings_Fields::wicket_mship_bundles_manage_page_id();
+  }
+
+  /** @see Settings_Fields::wicket_mship_consolidate_renewal_line_items() */
+  public static function wicket_mship_consolidate_renewal_line_items() {
+    Settings_Fields::wicket_mship_consolidate_renewal_line_items();
+  }
+
+  /**
+   * Whether bundle renewal orders combine identical per-member charge lines. Defaults to on.
+   */
+  public static function is_renewal_line_item_consolidation_enabled(): bool {
+    $options = get_option( 'wicket_membership_plugin_options' );
+
+    if ( ! is_array( $options ) || ! array_key_exists( 'wicket_mship_consolidate_renewal_line_items', $options ) ) {
+      return true;
+    }
+
+    return ! empty( $options['wicket_mship_consolidate_renewal_line_items'] );
+  }
+
+  /** @see Settings_Page::section_membership_bundles_text() */
+  public static function wicket_plugin_section_membership_bundles_text() {
+    Settings_Page::section_membership_bundles_text();
   }
 
   /** @see Settings_Fields::wicket_mship_autorenew_toggle() */
@@ -230,6 +269,26 @@ class Settings {
     Settings_Jobs::render();
   }
 
+  /** @see Settings_Tools::handle_bundle_resync_request() */
+  public static function handle_bundle_resync_request() {
+    Settings_Tools::handle_bundle_resync_request();
+  }
+
+  /** @see Settings_Tools::handle_totals_recalc_request() */
+  public static function handle_totals_recalc_request() {
+    Settings_Tools::handle_totals_recalc_request();
+  }
+
+  /** @see Settings_Tools::handle_totals_recalc_preview_ajax() */
+  public static function handle_totals_recalc_preview_ajax() {
+    Settings_Tools::handle_totals_recalc_preview_ajax();
+  }
+
+  /** @see Settings_Tools::handle_totals_recalc_preview_csv() */
+  public static function handle_totals_recalc_preview_csv() {
+    Settings_Tools::handle_totals_recalc_preview_csv();
+  }
+
   /** @see Settings_Jobs::handle_manual_action_links() */
   public static function handle_manual_action_links() {
     Settings_Jobs::handle_manual_action_links();
@@ -286,6 +345,17 @@ class Settings {
     $newinput['wicket_mship_hide_subscription_cancel'] = trim( $input['wicket_mship_hide_subscription_cancel'] ?? '' );
     $newinput['wicket_mship_hide_subscription_reactivate'] = trim( $input['wicket_mship_hide_subscription_reactivate'] ?? '' );
     $newinput['wicket_mship_hide_subscription_resubscribe'] = trim( $input['wicket_mship_hide_subscription_resubscribe'] ?? '' );
+    $newinput['wicket_mship_hide_subscription_renew_now'] = trim( $input['wicket_mship_hide_subscription_renew_now'] ?? '' );
+    $newinput['wicket_mship_enable_bundles'] = trim( $input['wicket_mship_enable_bundles'] ?? '' );
+    $newinput['wicket_mship_bundles_manage_page_id'] = isset( $input['wicket_mship_bundles_manage_page_id'] ) ? (int) $input['wicket_mship_bundles_manage_page_id'] : 0;
+    // Always written ('' when unticked) so an explicit "off" is distinguishable from never saved.
+    $newinput['wicket_mship_consolidate_renewal_line_items'] = ! empty( $input['wicket_mship_consolidate_renewal_line_items'] ) ? '1' : '';
+    // Allowlisted WooCommerce API key IDs. absint then drop zeros so an empty submitted value can
+    // never be stored as key_id 0. Absent from $input when every option is deselected, which must
+    // persist as an empty list rather than leaving the previous selection in place.
+    $newinput[ Api_Key_Access::OPTION_KEY ] = isset( $input[ Api_Key_Access::OPTION_KEY ] )
+      ? array_values( array_unique( array_filter( array_map( 'absint', (array) $input[ Api_Key_Access::OPTION_KEY ] ) ) ) )
+      : [];
 
     // Programmatic writes (Portus import, backup restore) also run through this callback and may
     // only carry the legacy key; fall back to it so those categories are not wiped. The new key wins if both exist.
