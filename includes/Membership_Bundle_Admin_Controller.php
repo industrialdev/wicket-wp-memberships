@@ -739,6 +739,7 @@ class Membership_Bundle_Admin_Controller {
             'status'         => $o->get_status(),
             'link'           => admin_url( 'post.php?post=' . $o->get_id() . '&action=edit' ),
             'total'          => $o->get_total(),
+            'currency'       => $o->get_currency(),
             'date_created'   => $o->get_date_created() ? $o->get_date_created()->format( 'c' ) : null,
             'date_completed' => $o->get_date_completed() ? $o->get_date_completed()->format( 'c' ) : null,
           ];
