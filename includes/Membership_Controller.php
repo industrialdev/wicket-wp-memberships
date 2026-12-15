@@ -2715,9 +2715,11 @@ function get_item_data ( $other_data, $cart_item ) {
    * We need to keep the subscription renewal meta entry in sync with the current membership post id for renewal.
    * It is possible the subscription membership item will be missing the renewal meta so we will add it
    * If we are reusing the same subscription we need to change it from the last post id from the last renewal to the current one
+   * An item that names the renewal of $membership_post_id is left alone: that renewal is the current membership.
    *
    * @see Helper::is_in_membership_category()
    * @see atlas://packages/wicket-wp-memberships/engineering/subscription-renewal-flow.md
+   * @see atlas://packages/wicket-wp-memberships/bugfix/callout-render-flips-subscription-membership.md
    *
    * @param  int    $membership_post_id   Membership post ID to stamp on the subscription items.
    * @param  array  $membership           Membership data, including membership_subscription_id.
@@ -2794,7 +2796,10 @@ function get_item_data ( $other_data, $cart_item ) {
         ) {
         wc_add_order_item_meta( $item_id, '_membership_post_id_renew', $membership_post_id, true);
         $renew_order_flag = 'Added';
-      } else if ( !empty($renew_post_id) && $renew_post_id != $membership_post_id && empty($new_order_processed)) {
+      } else if ( !empty($renew_post_id) && $renew_post_id != $membership_post_id && empty($new_order_processed)
+          // After an early renewal the old and new records share this subscription. The item must
+          // keep naming the new record, so the old record cannot take it back (WWID-3345).
+          && (int) get_post_meta( $renew_post_id, 'previous_membership_post_id', true ) !== (int) $membership_post_id ) {
         wc_update_order_item_meta( $item_id, '_membership_post_id_renew', $membership_post_id );
         $renew_order_flag = "Updated on subscription renewal from membership post id $renew_post_id to";
       } else if(!empty($renew_post_id) && $renew_post_id == ($membership['previous_membership_post_id'] ?? ''))  {
