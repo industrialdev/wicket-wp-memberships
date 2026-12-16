@@ -12,6 +12,7 @@ import { Wrap, ErrorsRow, BorderedBox, LabelWpStyled, SelectWpStyled, ActionRow,
 import { fetchMembershipTiers, fetchProductVariations } from '../shared/services/api';
 import { fetchSwitchTargetProducts } from '../shared/services/switch_products';
 import ManageTierProducts from './manage_products';
+import { Tooltip } from 'react-tooltip';
 
 const MarginedFlex = styled(Flex)`
 	margin-top: 15px;
@@ -81,6 +82,7 @@ const CreateMembershipTier = ({ tierCptSlug, configCptSlug, tierListUrl, postId,
 		copy_active_assignments_on_renewal: true,
 		approval_required: false,
 		renew_approval_required: false,
+		controls_subscription_dates: false,
 		approval_email_recipient: '',
 		mdp_tier_name: '',
 		mdp_tier_uuid: '',
@@ -906,6 +908,56 @@ const CreateMembershipTier = ({ tierCptSlug, configCptSlug, tierListUrl, postId,
 											</FlexBlock>
 										</MarginedFlex>
 									}
+
+									{/* Date-driving tier (WWID-3057): any subscription can carry several membership products. */}
+									<MarginedFlex>
+										<FlexBlock>
+											<BorderedBox>
+												<div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+													<CheckboxControl
+														label={__('This tier will control the subscription dates.', 'wicket-memberships')}
+														/* Coerced: tiers saved before this setting have no such key. */
+														checked={!!form.controls_subscription_dates}
+														onChange={(value) => setForm({ ...form, controls_subscription_dates: value })}
+														__nextHasNoMarginBottom={true}
+													/>
+													{/* Same help "?" as Multi-Tier Renewal on the config screen. */}
+													<span
+														tabIndex={0}
+														style={{
+															display: 'inline-flex',
+															justifyContent: 'center',
+															alignItems: 'center',
+															width: '16px',
+															height: '16px',
+															borderRadius: '50%',
+															backgroundColor: '#007bff',
+															color: '#fff',
+															fontSize: '12px',
+															fontWeight: 'bold',
+															cursor: 'pointer',
+															lineHeight: 1,
+														}}
+														aria-label={__('About controlling the subscription dates', 'wicket-memberships')}
+														data-tooltip-id="membership-tier-controls-dates-tooltip"
+													>
+														?
+													</span>
+													<Tooltip
+														id="membership-tier-controls-dates-tooltip"
+														place="right"
+														style={{ maxWidth: '380px' }}
+													>
+														{__("This tier sets the subscription's end and next payment dates. Only one tier on a subscription should have this setting. Flag several tiers only if they are never bought together.", 'wicket-memberships')}
+														{' '}
+														<span style={{ color: '#ff8a5c', fontWeight: 600 }}>
+															{__('If two tiers on one subscription both have it, the dates come from whichever item is processed last, which is unpredictable.', 'wicket-memberships')}
+														</span>
+													</Tooltip>
+												</div>
+											</BorderedBox>
+										</FlexBlock>
+									</MarginedFlex>
 
 									{/* Self-Serve Membership Switch */}
 									<MarginedFlex>

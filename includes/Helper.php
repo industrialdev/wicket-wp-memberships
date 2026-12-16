@@ -720,6 +720,61 @@ class Helper {
   }
 
   /**
+   * Whether a membership may write its dates onto its subscription (WWID-3057).
+   *
+   * Every membership on a subscription writes the subscription's end and next payment dates, so
+   * when tiers with different terms share one subscription the last write wins. A tier flagged
+   * with `controls_subscription_dates` settles it: once the subscription carries a line from a
+   * flagged tier, only memberships from flagged tiers write its dates. Unflagged tiers keep their
+   * own dates on the membership and in the MDP.
+   *
+   * Returns true, which keeps the behaviour from before WWID-3057, when the membership's own tier
+   * is flagged or when no line on the subscription belongs to a flagged tier. Works whatever the
+   * multi-tier renewals setting: any subscription can carry several membership products. When two
+   * flagged tiers share a subscription, both write and the last one processed wins, so only one
+   * tier on a subscription should carry the flag.
+   *
+   * @param  array            $membership    Membership data with `membership_tier_post_id`, or
+   *                                         `membership_post_id` to read the tier from.
+   * @param  \WC_Subscription $subscription  The subscription the membership is billed on.
+   * @return bool  False only when another tier on the subscription controls its dates.
+   *
+   * @see Membership_Tier::controls_subscription_dates()
+   * @see Membership_Controller::update_membership_subscription()
+   */
+  public static function membership_controls_subscription_dates( $membership, $subscription ) {
+    if ( empty( $subscription ) ) {
+      return true;
+    }
+
+    $tier_post_id = $membership['membership_tier_post_id'] ?? 0;
+    if ( empty( $tier_post_id ) && ! empty( $membership['membership_post_id'] ) ) {
+      $tier_post_id = get_post_meta( $membership['membership_post_id'], 'membership_tier_post_id', true );
+    }
+
+    if ( ! empty( $tier_post_id ) && ( new Membership_Tier( $tier_post_id ) )->controls_subscription_dates() ) {
+      return true;
+    }
+
+    foreach ( $subscription->get_items() as $item ) {
+      $product_id = $item->get_variation_id() ?: $item->get_product_id();
+      if ( function_exists( 'wicket_get_multilang_product_id' ) ) {
+        $product_data = wicket_get_multilang_product_id( $product_id, 'en' );
+        if ( ! empty( $product_data['was_translated'] ) ) {
+          $product_id = $product_data['translated'];
+        }
+      }
+
+      $line_tier = Membership_Tier::get_tier_by_product_id( $product_id );
+      if ( ! empty( $line_tier->tier_data ) && $line_tier->controls_subscription_dates() ) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  /**
    * Whether a membership renews through a Form Flow: a renewal form page and no
    * subscription-renewal flag. Reads the membership record, not the tier, so a per-membership
    * renewal override is respected (same test as terminate_previous_form_flow_subscription()).

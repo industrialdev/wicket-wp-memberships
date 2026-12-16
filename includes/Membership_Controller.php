@@ -1778,6 +1778,9 @@ function get_item_data ( $other_data, $cart_item ) {
    * - Set the dates on the 'woocommerce_subscription_status_updated' hook (after the subscription is created) to avoid this behavior
    * - Necessary because subscription status is changed after this code is run for new subscriptions
    *
+   * When another tier on the subscription controls its dates, nothing is written and an order note
+   * says so (WWID-3057, Helper::membership_controls_subscription_dates()).
+   *
    * @param  array    $membership           Membership data with ISO dates and membership_subscription_id.
    * @param  string[] $fields               Which dates to write: start_date, end_date, next_payment_date.
    * @param  bool     $subcription_created  True when the subscription was just created in this request.
@@ -1790,6 +1793,13 @@ function get_item_data ( $other_data, $cart_item ) {
       $sub = \wcs_get_subscription( $membership['membership_subscription_id'] );
       if(!empty($subcription_created)) {
         Utilities::wicket_logger( 'A MEMBERSHIP SUBSCRIPTION WAS CREATED', $fields);
+      }
+
+      // Tiers with different terms on one subscription would overwrite each other's dates; a tier
+      // flagged to control them wins, and the others leave the subscription alone (WWID-3057).
+      if( ! empty( $sub ) && ! Helper::membership_controls_subscription_dates( $membership, $sub ) ) {
+        $sub->add_order_note( 'Membership ' . ( $membership['membership_post_id'] ?? '' ) . ' did not change the subscription dates: another membership tier on this subscription controls them.' );
+        return;
       }
       Utilities::wicket_logger( 'update_membership_subscription', $fields);
 
