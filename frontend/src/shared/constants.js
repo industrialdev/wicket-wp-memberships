@@ -15,6 +15,7 @@ export const WP_ADMIN_URL = wicketMembershipsSettings.adminUrl;
  *
  * Uses the given currency code (for example the order's own currency). When
  * none is given, it uses the code from wicketMembershipsSettings, then "CAD".
+ * A malformed code makes Intl.NumberFormat throw, so it falls back to "CAD".
  *
  * @param {string|number|null} price
  * @param {string|null} [currency] ISO 4217 code, for example "CAD".
@@ -24,10 +25,13 @@ export const formatCurrency = (price, currency) => {
   if (price === undefined || price === null || price === "") return "—";
   const num = parseFloat(price);
   if (isNaN(num)) return price;
-  return new Intl.NumberFormat(undefined, {
-    style: "currency",
-    currency: currency || PLUGIN_SETTINGS.currency || "CAD",
-  }).format(num);
+  const format = (code) =>
+    new Intl.NumberFormat(undefined, { style: "currency", currency: code }).format(num);
+  try {
+    return format(currency || PLUGIN_SETTINGS.currency || "CAD");
+  } catch (error) {
+    return format("CAD");
+  }
 };
 
 /**

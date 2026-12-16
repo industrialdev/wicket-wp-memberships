@@ -47,7 +47,8 @@ class Admin_Controller {
    *
    * This is the WooCommerce store currency. It applies to amounts that have no
    * order of their own, such as product prices. Order totals use the order's
-   * own currency instead. The filter lets a site override the value.
+   * own currency instead. The filter lets a site override the value. A filtered
+   * value that is not a three-letter code is ignored.
    *
    * @return string Currency code, for example "CAD". Empty when none is known.
    */
@@ -59,7 +60,10 @@ class Admin_Controller {
      *
      * @param string $currency ISO 4217 currency code.
      */
-    return (string) apply_filters( 'wicket/memberships/display_currency', $currency );
+    $filtered = strtoupper( trim( (string) apply_filters( 'wicket/memberships/display_currency', $currency ) ) );
+
+    // Intl.NumberFormat throws on a malformed code, so a bad filter value must not reach the page.
+    return 1 === preg_match( '/^[A-Z]{3}$/', $filtered ) ? $filtered : strtoupper( (string) $currency );
   }
 
   /**
