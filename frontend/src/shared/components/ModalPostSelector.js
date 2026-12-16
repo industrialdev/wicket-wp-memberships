@@ -5,7 +5,7 @@ import styled from "styled-components";
 import WicketModal from "./WicketModal";
 import WicketButton from "./WicketButton";
 import { LabelWpStyled } from "../styled_elements";
-import { WP_ADMIN_URL, formatDateWithTooltip } from "../constants";
+import { WP_ADMIN_URL, formatDateWithTooltip, formatCurrency } from "../constants";
 
 const PAGE_SIZE = 20;
 
@@ -346,19 +346,9 @@ const ModalPostSelector = ({
     return new Date(iso).toLocaleString(undefined, opts);
   };
 
-  const formatPrice = (price) => {
-    if (price === undefined || price === null || price === "") return "—";
-    const num = parseFloat(price);
-    if (isNaN(num)) return price;
-    return new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency: wicketMembershipsSettings.currency ?? "USD",
-    }).format(num);
-  };
-
   const formatCellValue = (col, rawValue) => {
     if (rawValue === undefined || rawValue === null || rawValue === "") return "—";
-    if (col.format === "currency") return formatPrice(rawValue);
+    if (col.format === "currency") return formatCurrency(rawValue);
     if (col.format === "date")     return formatDate(rawValue, true);
     // Membership dates are MDP day boundaries; show the MDP day, not the browser's.
     if (col.format === "mdpDate")  return formatDateWithTooltip(rawValue);

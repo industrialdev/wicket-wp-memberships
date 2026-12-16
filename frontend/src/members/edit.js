@@ -793,7 +793,7 @@ const MemberEdit = ({ memberType, recordId, membershipUuid, individualMemberEdit
                                     { formatDateWithTooltip(membership.order.date_created) }
                                   </td>
                                   <td className="column-columnname">
-                                    {formatCurrency(membership.order.total)}
+                                    {formatCurrency(membership.order.total, membership.order.currency)}
                                   </td>
                                   <td className="column-columnname">
                                     {membership.order.status}

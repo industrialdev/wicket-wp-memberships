@@ -53,7 +53,7 @@ const MembershipOrderDetailsSection = ({ orders = [] }) => {
                   )}
                 </td>
                 <td className="column-columnname">{formatDateWithTooltip(order.date_created)}</td>
-                <td className="column-columnname">{formatCurrency(order.total)}</td>
+                <td className="column-columnname">{formatCurrency(order.total, order.currency)}</td>
                 <td className="column-columnname">{order.status}</td>
               </tr>
             ))
