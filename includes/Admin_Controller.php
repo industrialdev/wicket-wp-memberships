@@ -900,6 +900,8 @@ class Admin_Controller {
       $membership_dates_update['membership_ends_at'] = $data['membership_ends_at'];
       $membership_dates_update['membership_expires_at'] = $data['membership_expires_at'];
       $membership_dates_update['membership_post_id'] = $data['membership_post_id'];
+      // update_membership_subscription() reads the owner's autopay preference.
+      $membership_dates_update['user_id'] = $membership_post['user_id'][0] ?? 0;
 
       $date_flags_array = [ 'start_date', 'end_date' ];
       if( $has_next_payment_date = Helper::has_next_payment_date( $membership )) {
