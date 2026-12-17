@@ -330,12 +330,13 @@ class Utilities {
    * The MDP dedupes memberships by person+tier+dates, so more than one local
    * record can legitimately point at one MDP record (double-processed imports
    * do it routinely). Destroying or date-collapsing that record while siblings
-   * reference it orphans them — the record must be treated as shared.
+   * reference it orphans them, so the record must be treated as shared.
    *
-   * @param int $membership_post_id WP membership post ID.
+   * @param int          $membership_post_id WP membership post ID.
+   * @param string|array $post_status        Optional WP_Query post_status. Default 'any', which excludes trash and auto-draft.
    * @return int Number of OTHER membership posts carrying the same membership_wicket_uuid.
    */
-  public static function shared_mdp_uuid_sibling_count( $membership_post_id ) {
+  public static function shared_mdp_uuid_sibling_count( $membership_post_id, $post_status = 'any' ) {
     $uuid = get_post_meta( $membership_post_id, 'membership_wicket_uuid', true );
     if ( empty( $uuid ) ) {
       return 0;
@@ -343,7 +344,7 @@ class Utilities {
 
     $siblings = get_posts( [
       'post_type'      => Helper::get_membership_cpt_slug(),
-      'post_status'    => 'any',
+      'post_status'    => $post_status,
       'posts_per_page' => 99,
       'fields'         => 'ids',
       'post__not_in'   => [ $membership_post_id ],
@@ -373,6 +374,18 @@ class Utilities {
     echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( $notice ) . '</p></div>';
   }
 
+  /**
+   * Withhold the MDP delete when trashing a membership whose MDP record is
+   * shared by sibling posts, and report delete failures.
+   *
+   * Registered on wp_trash_post. Trashed siblings are not counted as live
+   * siblings, so emptying the trash on every duplicate still releases the
+   * record; a warning is logged when that release happens with trashed
+   * siblings still pointing at it.
+   *
+   * @param int $post_id WP membership post ID being trashed.
+   * @return void
+   */
   function delete_wicket_membership_in_mdp( $post_id ) {
     if(function_exists('wicket_delete_person_membership')) {
       $membership_wicket_uuid = get_post_meta( $post_id, 'membership_wicket_uuid', true);
@@ -381,8 +394,8 @@ class Utilities {
         $sibling_count = self::shared_mdp_uuid_sibling_count( $post_id );
         if ( $sibling_count > 0 ) {
           // The siblings still reference this MDP record: deleting it would
-          // orphan every one of them (WWID-3432 class). The trash itself stays
-          // allowed — only the MDP delete is withheld.
+          // orphan every one of them. The trash itself stays allowed, only
+          // the MDP delete is withheld.
           Utilities::wc_log_mship_error([
             'Skipped MDP membership delete: record is shared by sibling membership posts.',
             ['membership_post_id' => $post_id, 'sibling_count' => $sibling_count],
@@ -403,6 +416,13 @@ class Utilities {
           $response = wicket_delete_person_membership( $membership_wicket_uuid );
         } else {
           $response = wicket_delete_organization_membership( $membership_wicket_uuid );
+        }
+        $trashed_siblings = self::shared_mdp_uuid_sibling_count( $post_id, 'trash' );
+        if ( $trashed_siblings > 0 ) {
+          Utilities::wc_log_mship_error([
+            'MDP membership delete proceeded while trashed sibling posts still reference the record; restoring one revives the incident shape.',
+            ['membership_post_id' => $post_id, 'trashed_sibling_count' => $trashed_siblings],
+          ]);
         }
         // An empty response is a success here: the MDP DELETE answers 204 with
         // no body. Only a WP_Error is a real failure.

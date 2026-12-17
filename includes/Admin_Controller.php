@@ -389,14 +389,15 @@ class Admin_Controller {
           ['membership_post_id' => $membership_post_id, 'sibling_count' => $shared_uuid_siblings, 'new_status' => $new_post_status],
         ]);
         $Membership_Controller->update_membership_status( $membership_post_id, $new_post_status);
-        return new \WP_REST_Response([
-          'success' => sprintf(
-            /* translators: 1: sibling record count. */
-            __( 'Status updated locally. The MDP record is shared by %1$d membership records and was left unchanged.', 'wicket-memberships' ),
-            $shared_uuid_siblings
-          ),
-          'response' => Helper::get_post_meta( $membership_post_id ),
-        ], 200);
+        // Keep $response_array (it carries order_id) so REST consumers see the
+        // same shape as the normal path.
+        $response_array['success'] = sprintf(
+          /* translators: 1: sibling record count. */
+          __( 'Status updated locally. The MDP record is shared by %1$d membership records and was left unchanged.', 'wicket-memberships' ),
+          $shared_uuid_siblings
+        );
+        $response_array['response'] = Helper::get_post_meta( $membership_post_id );
+        return new \WP_REST_Response($response_array, 200);
       }
       // A membership transitioning to a terminal status will never auto-renew, regardless of
       // what the subscription itself reports — Autorenew::resolve_status() only inspects the

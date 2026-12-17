@@ -2083,16 +2083,16 @@ function get_item_data ( $other_data, $cart_item ) {
     if($membership['membership_type'] == 'individual') {
       $membership_wicket_uuid = $this->check_mdp_membership_record_exists( $membership );
       // Fail closed on an MDP API error: an unreadable lookup must not read as
-      // "no record exists", or the create below duplicates the MDP record.
-      // Degrade to an empty uuid (same path an assign failure takes) so the
-      // local record still lands unlinked and can be repaired later.
+      // "no record exists" (duplicate record) and the assign below must not
+      // run either. Returning '' mirrors the bundle error path: the local
+      // record lands unlinked via the mdp_error branch and can be repaired later.
       if ( is_wp_error( $membership_wicket_uuid ) ) {
         Utilities::wc_log_mship_error([
-          'MDP membership lookup failed; continuing with an unlinked local record.',
+          'MDP membership lookup failed; skipping the MDP record create.',
           ['person_uuid' => $membership['person_uuid'] ?? '', 'error' => $membership_wicket_uuid->get_error_message()],
         ]);
         $this->error_message = $membership_wicket_uuid->get_error_message();
-        $membership_wicket_uuid = '';
+        return '';
       }
     }
 
@@ -2442,9 +2442,6 @@ function get_item_data ( $other_data, $cart_item ) {
     return [ 'status' => 'blocked', 'reason' => 'skipped by wicket_skip_membership_external_id_assignment filter', 'type' => $wicket_membership_type ];
   }
 
-  /**
-   * Check if MDP Membership Record already exists
-   */
   /**
    * Look up whether an equivalent membership record already exists in the MDP.
    *
@@ -2862,7 +2859,13 @@ function get_item_data ( $other_data, $cart_item ) {
   }
 
   /**
-   * Check if the WP Membership Record already exists
+   * Check if the WP membership record already exists for this member, tier and period.
+   *
+   * Renewal creates match across parent orders so a re-processed renewal
+   * re-parents the existing post; non-renewal creates stay order-scoped.
+   *
+   * @param array $membership Membership array carrying user, tier and date keys.
+   * @return int|false Existing membership post ID, or false when none matches.
    */
   private function check_local_membership_record_exists( $membership ) {
     $args = array(
