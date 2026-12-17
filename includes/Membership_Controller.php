@@ -2868,42 +2868,51 @@ function get_item_data ( $other_data, $cart_item ) {
    * @return int|false Existing membership post ID, or false when none matches.
    */
   private function check_local_membership_record_exists( $membership ) {
+    $meta_query = array(
+      array(
+        'key'     => 'user_id',
+        'value'   => $membership['user_id'],
+        'compare' => '='
+      ),
+      array(
+        'key'     => 'membership_starts_at',
+        'value'   => $membership['membership_starts_at'],
+        'compare' => '='
+      ),
+      array(
+        'key'     => 'membership_ends_at',
+        'value'   => $membership['membership_ends_at'],
+        'compare' => '='
+      ),
+      array(
+        'key'     => 'membership_tier_uuid',
+        'value'   => $membership['membership_tier_uuid'],
+        'compare' => '='
+      ),
+      array(
+        'key'     => 'membership_status',
+        'value'   => [ Wicket_Memberships::STATUS_CANCELLED, Wicket_Memberships::STATUS_EXPIRED ],
+        'compare' => 'NOT IN',
+      ),
+    );
+    // A re-processed renewal (a re-uploaded Lockbox file) is a second renewal
+    // of a period the MDP already holds one record for, so its local record
+    // must match across parent orders and re-parent the existing post.
+    // Non-renewal creates keep the order-scoped match: a person merge lands
+    // two same-period records on one member on purpose, and collapsing those
+    // would diverge the local mirror from the MDP.
+    if ( ! $this->processing_renewal ) {
+      $meta_query[] = array(
+        'key'     => 'membership_parent_order_id',
+        'value'   => $membership['membership_parent_order_id'] ?? null,
+        'compare' => '='
+      );
+    }
     $args = array(
       'post_type' => $this->membership_cpt_slug,
       'post_status' => 'publish',
       'posts_per_page' => -1,
-      'meta_query'     => array(
-        array(
-          'key'     => 'membership_parent_order_id',
-          'value'   => $membership['membership_parent_order_id'] ?? null,
-          'compare' => '='
-        ),
-        array(
-          'key'     => 'user_id',
-          'value'   => $membership['user_id'],
-          'compare' => '='
-        ),
-        array(
-          'key'     => 'membership_starts_at',
-          'value'   => $membership['membership_starts_at'],
-          'compare' => '='
-        ),
-        array(
-          'key'     => 'membership_ends_at',
-          'value'   => $membership['membership_ends_at'],
-          'compare' => '='
-        ),
-        array(
-          'key'     => 'membership_tier_uuid',
-          'value'   => $membership['membership_tier_uuid'],
-          'compare' => '='
-        ),
-        array(
-          'key'     => 'membership_status',
-          'value'   => [ Wicket_Memberships::STATUS_CANCELLED, Wicket_Memberships::STATUS_EXPIRED ],
-          'compare' => 'NOT IN',
-        ),
-      )
+      'meta_query'     => $meta_query,
     );
 
     if( ! empty( $membership['organization_uuid']) ) {
