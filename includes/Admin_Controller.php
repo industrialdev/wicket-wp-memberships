@@ -378,6 +378,26 @@ class Admin_Controller {
 
     //update membership dates in MDP
     if( !empty( $updated ) && ! $Membership_Controller->bypass_wicket ) {
+      // Sibling records share this MDP record (double-processed imports create
+      // them routinely): PATCHing cancelled/expired dates would collapse the
+      // record the siblings still use. Apply the status locally and leave the
+      // MDP record untouched.
+      $shared_uuid_siblings = Utilities::shared_mdp_uuid_sibling_count( $membership_post_id );
+      if ( $shared_uuid_siblings > 0 ) {
+        Utilities::wc_log_mship_error([
+          'Skipped MDP membership update: record is shared by sibling membership posts.',
+          ['membership_post_id' => $membership_post_id, 'sibling_count' => $shared_uuid_siblings, 'new_status' => $new_post_status],
+        ]);
+        $Membership_Controller->update_membership_status( $membership_post_id, $new_post_status);
+        return new \WP_REST_Response([
+          'success' => sprintf(
+            /* translators: 1: sibling record count. */
+            __( 'Status updated locally. The MDP record is shared by %1$d membership records and was left unchanged.', 'wicket-memberships' ),
+            $shared_uuid_siblings
+          ),
+          'response' => Helper::get_post_meta( $membership_post_id ),
+        ], 200);
+      }
       // A membership transitioning to a terminal status will never auto-renew, regardless of
       // what the subscription itself reports — Autorenew::resolve_status() only inspects the
       // subscription, not this CPT's own status, so a terminal transition must be forced here.

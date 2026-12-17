@@ -39,6 +39,7 @@ class Utilities {
     add_filter( 'woocommerce_cart_item_remove_link', [$this, 'hide_cart_item_remove_link'], 10, 3);
     add_filter( 'wcs_view_subscription_actions', [$this, 'maybe_hide_subscription_actions'], 100, 1 );
     add_action( 'wp_trash_post', [$this, 'delete_wicket_membership_in_mdp' ], 10, 2);
+    add_action('admin_notices', [$this, 'show_shared_mdp_uuid_notice'], 2);
     // Use the pre_trash_post FILTER (not the wp_trash_post action) so we can
     // abort the trash before WordPress changes the post status, and redirect
     // cleanly rather than calling wp_die().
@@ -323,17 +324,93 @@ class Utilities {
     return $response;
   }
 
+  /**
+   * Count other membership posts that share this post's MDP record uuid.
+   *
+   * The MDP dedupes memberships by person+tier+dates, so more than one local
+   * record can legitimately point at one MDP record (double-processed imports
+   * do it routinely). Destroying or date-collapsing that record while siblings
+   * reference it orphans them — the record must be treated as shared.
+   *
+   * @param int $membership_post_id WP membership post ID.
+   * @return int Number of OTHER membership posts carrying the same membership_wicket_uuid.
+   */
+  public static function shared_mdp_uuid_sibling_count( $membership_post_id ) {
+    $uuid = get_post_meta( $membership_post_id, 'membership_wicket_uuid', true );
+    if ( empty( $uuid ) ) {
+      return 0;
+    }
+
+    $siblings = get_posts( [
+      'post_type'      => Helper::get_membership_cpt_slug(),
+      'post_status'    => 'any',
+      'posts_per_page' => 99,
+      'fields'         => 'ids',
+      'post__not_in'   => [ $membership_post_id ],
+      'meta_query'     => [
+        [
+          'key'   => 'membership_wicket_uuid',
+          'value' => $uuid,
+        ],
+      ],
+    ] );
+
+    return is_array( $siblings ) ? count( $siblings ) : 0;
+  }
+
+  /**
+   * Surface the shared-MDP-record notice left by a skipped delete or cancel.
+   *
+   * @return void
+   */
+  function show_shared_mdp_uuid_notice() {
+    $key = '_wicket_shared_mdp_uuid_notice_' . get_current_user_id();
+    $notice = get_transient( $key );
+    if ( empty( $notice ) ) {
+      return;
+    }
+    delete_transient( $key );
+    echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html( $notice ) . '</p></div>';
+  }
+
   function delete_wicket_membership_in_mdp( $post_id ) {
     if(function_exists('wicket_delete_person_membership')) {
       $membership_wicket_uuid = get_post_meta( $post_id, 'membership_wicket_uuid', true);
       $membership_type = get_post_meta( $post_id, 'membership_type', true);
       if(!empty($membership_type) && !empty($membership_wicket_uuid)) {
+        $sibling_count = self::shared_mdp_uuid_sibling_count( $post_id );
+        if ( $sibling_count > 0 ) {
+          // The siblings still reference this MDP record: deleting it would
+          // orphan every one of them (WWID-3432 class). The trash itself stays
+          // allowed — only the MDP delete is withheld.
+          Utilities::wc_log_mship_error([
+            'Skipped MDP membership delete: record is shared by sibling membership posts.',
+            ['membership_post_id' => $post_id, 'sibling_count' => $sibling_count],
+          ]);
+          set_transient(
+            '_wicket_shared_mdp_uuid_notice_' . get_current_user_id(),
+            sprintf(
+              /* translators: 1: membership post ID. 2: sibling record count. */
+              __( 'Membership #%1$d was trashed, but its MDP record was kept: it is still referenced by %2$d other membership record(s).', 'wicket-memberships' ),
+              (int) $post_id,
+              $sibling_count
+            ),
+            120
+          );
+          return;
+        }
         if($membership_type == 'individual') {
           $response = wicket_delete_person_membership( $membership_wicket_uuid );
         } else {
           $response = wicket_delete_organization_membership( $membership_wicket_uuid );
         }
-        if( empty($response) || is_wp_error( $response ) ) {
+        // An empty response is a success here: the MDP DELETE answers 204 with
+        // no body. Only a WP_Error is a real failure.
+        if( is_wp_error( $response ) ) {
+          Utilities::wc_log_mship_error([
+            'MDP membership delete failed.',
+            ['membership_post_id' => $post_id, 'error' => $response->get_error_message()],
+          ]);
           wp_redirect(get_admin_url() . "edit.php?post_type=wicket_membership&all_posts=1&show_membership_delete_error=1");
         }
       }

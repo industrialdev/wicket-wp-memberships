@@ -2082,6 +2082,18 @@ function get_item_data ( $other_data, $cart_item ) {
     }
     if($membership['membership_type'] == 'individual') {
       $membership_wicket_uuid = $this->check_mdp_membership_record_exists( $membership );
+      // Fail closed on an MDP API error: an unreadable lookup must not read as
+      // "no record exists", or the create below duplicates the MDP record.
+      // Degrade to an empty uuid (same path an assign failure takes) so the
+      // local record still lands unlinked and can be repaired later.
+      if ( is_wp_error( $membership_wicket_uuid ) ) {
+        Utilities::wc_log_mship_error([
+          'MDP membership lookup failed; continuing with an unlinked local record.',
+          ['person_uuid' => $membership['person_uuid'] ?? '', 'error' => $membership_wicket_uuid->get_error_message()],
+        ]);
+        $this->error_message = $membership_wicket_uuid->get_error_message();
+        $membership_wicket_uuid = '';
+      }
     }
 
     if( empty( $membership_wicket_uuid ) ) {
@@ -2432,6 +2444,12 @@ function get_item_data ( $other_data, $cart_item ) {
 
   /**
    * Check if MDP Membership Record already exists
+   */
+  /**
+   * Look up whether an equivalent membership record already exists in the MDP.
+   *
+   * @param array $membership Membership array carrying person, tier and date keys.
+   * @return string|WP_Error Existing person_memberships UUID, empty string when none, or WP_Error when the lookup failed.
    */
   private function check_mdp_membership_record_exists( $membership ) {
     $membership_wicket_uuid = wicket_get_person_membership_exists(
