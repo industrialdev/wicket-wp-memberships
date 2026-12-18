@@ -792,6 +792,12 @@ class Membership_Bundle_Config {
     $is_new_membership = empty( $membership ) || ! isset( $membership['membership_ends_at'] );
     $seasons           = $this->get_calendar_seasons();
 
+    // Validation blocks saving a calendar config with no seasons; log it and use the one-year term.
+    if ( empty( $seasons ) ) {
+      Utilities::wc_log_mship_error( 'Config #' . (int) $this->post_id . ' is a calendar cycle with no seasons; used a start + 1 year.', 'warning' );
+      $seasons = [];
+    }
+
     if ( ! $is_new_membership ) {
       // Day after the current end on the MDP calendar: a UTC +1 day is 23 or 25 MDP hours across a DST change.
       $membership_start_dt = Utilities::get_mdp_day_start( $this->mdp_local_ymd( $membership['membership_ends_at'], '+1 day' ) );

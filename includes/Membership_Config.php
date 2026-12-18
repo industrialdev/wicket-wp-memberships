@@ -349,6 +349,12 @@ class Membership_Config {
     $is_new_membership = empty($membership);
     $seasons = $this->get_calendar_seasons();
 
+    // Validation blocks saving a calendar config with no seasons; log it and use the one-year term.
+    if ( empty( $seasons ) ) {
+      Utilities::wc_log_mship_error( 'Config #' . (int) $this->post_id . ' is a calendar cycle with no seasons; used a start + 1 year.', 'warning' );
+      $seasons = [];
+    }
+
     // Create membership start and default end in MDP timezone
     if ( ! $is_new_membership ) {
       // Step a day on the MDP calendar: a UTC +1 day is 23 or 25 MDP hours across a DST change.
