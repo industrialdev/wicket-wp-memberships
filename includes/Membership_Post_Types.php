@@ -1083,6 +1083,10 @@ class Membership_Post_Types {
               'type'        => 'boolean',
               'description' => 'Renew Approval Required',
             ),
+            'controls_subscription_dates' => array(
+              'type'        => 'boolean',
+              'description' => 'Whether this tier sets the end and next payment dates of a subscription it shares with other tiers. Only one tier on a subscription should carry it; with two, the last line processed wins (WWID-3057).',
+            ),
             'approval_email_recipient' => array(
               'type'        => 'strong',
               'description' => 'Approval Email Recipient',
