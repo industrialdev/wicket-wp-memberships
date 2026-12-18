@@ -915,7 +915,7 @@ const CreateMembershipTier = ({ tierCptSlug, configCptSlug, tierListUrl, postId,
 											<BorderedBox>
 												<div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
 													<CheckboxControl
-														label={__('This tier will control the subscription dates.', 'wicket-memberships')}
+														label={<strong>{__('Subscription Date Control Tier', 'wicket-memberships')}</strong>}
 														/* Coerced: tiers saved before this setting have no such key. */
 														checked={!!form.controls_subscription_dates}
 														onChange={(value) => setForm({ ...form, controls_subscription_dates: value })}
@@ -938,7 +938,7 @@ const CreateMembershipTier = ({ tierCptSlug, configCptSlug, tierListUrl, postId,
 															cursor: 'pointer',
 															lineHeight: 1,
 														}}
-														aria-label={__('About controlling the subscription dates', 'wicket-memberships')}
+														aria-label={__('About Subscription Date Control Tier', 'wicket-memberships')}
 														data-tooltip-id="membership-tier-controls-dates-tooltip"
 													>
 														?
@@ -953,7 +953,12 @@ const CreateMembershipTier = ({ tierCptSlug, configCptSlug, tierListUrl, postId,
 														<span style={{ color: '#ff8a5c', fontWeight: 600 }}>
 															{__('If two tiers on one subscription both have it, the dates come from whichever item is processed last, which is unpredictable.', 'wicket-memberships')}
 														</span>
+														{' '}
+														<strong>{__('NOT ALWAYS REQUIRED. DO NOT SET UNLESS YOU KNOW WHY YOU NEED IT!', 'wicket-memberships')}</strong>
 													</Tooltip>
+													<span style={{ color: '#50575e' }}>
+														{__('This tier is the primary control for subscription date changes driven by memberships.', 'wicket-memberships')}
+													</span>
 												</div>
 											</BorderedBox>
 										</FlexBlock>
