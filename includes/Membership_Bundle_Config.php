@@ -781,7 +781,7 @@ class Membership_Bundle_Config {
    * Calculate the seasonal (calendar) end date for a new or renewing membership.
    *
    * Compares the membership start date against configured seasons and uses the
-   * season end date when one matches, falling back to start + 1 year.
+   * season end date when one matches, falling back to a one-year term that ends the day before the anniversary.
    *
    * @param array $membership Membership data array (empty for new memberships).
    * @return string ISO 8601 date string.
@@ -794,7 +794,7 @@ class Membership_Bundle_Config {
 
     // Validation blocks saving a calendar config with no seasons; log it and use the one-year term.
     if ( empty( $seasons ) ) {
-      Utilities::wc_log_mship_error( 'Config #' . (int) $this->post_id . ' is a calendar cycle with no seasons; used a start + 1 year.', 'warning' );
+      Utilities::wc_log_mship_error( 'Config #' . (int) $this->post_id . ' is a calendar cycle with no seasons; used a one-year term.', 'warning' );
       $seasons = [];
     }
 
@@ -803,17 +803,17 @@ class Membership_Bundle_Config {
       $membership_start_dt = Utilities::get_mdp_day_start( $this->mdp_local_ymd( $membership['membership_ends_at'], '+1 day' ) );
       $membership_start_dt->setTimezone( $mdp_timezone );
       $membership_default_end_dt = clone $membership_start_dt;
-      $membership_default_end_dt->modify( '+1 year' );
+      $membership_default_end_dt->modify( '+1 year -1 day' );
     } elseif ( ! empty( $membership['start_date'] ) ) {
       $membership_start_dt = Utilities::get_mdp_day_start( $membership['start_date'] );
       $membership_start_dt->setTimezone( $mdp_timezone );
       $membership_default_end_dt = clone $membership_start_dt;
-      $membership_default_end_dt->modify( '+1 year' );
+      $membership_default_end_dt->modify( '+1 year -1 day' );
     } else {
       $membership_start_dt = Utilities::get_mdp_day_start( 'now' );
       $membership_start_dt->setTimezone( $mdp_timezone );
       $membership_default_end_dt = clone $membership_start_dt;
-      $membership_default_end_dt->modify( '+1 year' );
+      $membership_default_end_dt->modify( '+1 year -1 day' );
     }
 
     $selected_end_dt = $membership_default_end_dt;
