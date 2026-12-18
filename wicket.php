@@ -268,6 +268,12 @@ if ( ! class_exists( 'Wicket_Memberships' ) ) {
       add_action( 'woocommerce_before_calculate_totals', array( __NAMESPACE__.'\\Membership_Controller', 'tag_prorated_cart_items' ), 20, 1 );
       add_filter( 'woocommerce_subscriptions_cart_get_price', array( __NAMESPACE__.'\\Membership_Controller', 'apply_proration_to_cart_price' ), 10, 2 );
       add_action( 'woocommerce_checkout_create_order_line_item', array( __NAMESPACE__.'\\Membership_Controller', 'add_proration_line_item_meta' ), 10, 4 );
+      // Show prorated lines as "full price struck through, prorated price, Prorated through [date]" on the
+      // cart, mini-cart, checkout, order screens and emails. Priority 20 runs after WCS's own line formatting.
+      add_action( 'woocommerce_after_calculate_totals', array( __NAMESPACE__.'\\Membership_Controller', 'copy_proration_to_cart_items' ), 20, 1 );
+      add_filter( 'woocommerce_cart_item_price', array( __NAMESPACE__.'\\Membership_Controller', 'show_prorated_cart_item_price' ), 20, 3 );
+      add_filter( 'woocommerce_cart_item_subtotal', array( __NAMESPACE__.'\\Membership_Controller', 'show_prorated_cart_item_subtotal' ), 20, 3 );
+      add_filter( 'woocommerce_order_formatted_line_subtotal', array( __NAMESPACE__.'\\Membership_Controller', 'show_prorated_order_line_subtotal' ), 20, 3 );
 
       //check items in cart for valid renewal dates or return error
       //TODO: currently disabled need validate and remove, replaced with 'memberships_verify_cart' on checkout hooks

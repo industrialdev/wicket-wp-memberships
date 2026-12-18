@@ -60,6 +60,9 @@ class Membership_Controller {
   /**
    * Unsaved meta key on a cart line's product object marking a prorated first payment.
    *
+   * After each cart calculation the same key is copied onto the cart item, so the cart session
+   * carries it to displays that render without recalculating, such as the mini-cart.
+   *
    * @see atlas://plans/feature-configurable-proration.md
    */
   const PRORATION_CART_TAG = '_wicket_mship_proration_tag';
@@ -564,8 +567,8 @@ function get_item_data ( $other_data, $cart_item ) {
    * Hooked to `woocommerce_subscriptions_cart_get_price`, which WCS applies in both cart passes.
    * Only the initial pass changes, so the recurring total, and every renewal, stays full price.
    * The sign-up fee is charged in full. Clients adjust the prorated part through the
-   * `wicket_mship_prorated_price` filter, for example to set a minimum charge. The full price is
-   * kept on the tag so the order line can record it.
+   * `wicket_mship_prorated_price` filter, for example to set a minimum charge. The full price,
+   * prorated price and sign-up fee are kept on the tag for the order line and the displays.
    *
    * @see atlas://plans/feature-configurable-proration.md
    * @since 1.1.0
@@ -590,9 +593,6 @@ function get_item_data ( $other_data, $cart_item ) {
     $sign_up_fee = is_numeric( $sign_up_fee ) ? (float) $sign_up_fee : 0.0;
     $full_price  = (float) $price - $sign_up_fee;
     $ratio       = (float) $proration['ratio'];
-
-    $proration['full_price'] = $full_price;
-    $product->update_meta_data( self::PRORATION_CART_TAG, $proration );
 
     /**
      * Filter the prorated first-payment price of a membership cart line.
@@ -620,6 +620,12 @@ function get_item_data ( $other_data, $cart_item ) {
       new Membership_Tier( (int) $proration['tier_id'] ),
       new Membership_Config( (int) $proration['config_id'] )
     );
+
+    // The cart and order displays strike the full price through only when this lowered it.
+    $proration['full_price']     = $full_price;
+    $proration['prorated_price'] = $prorated_price;
+    $proration['sign_up_fee']    = $sign_up_fee;
+    $product->update_meta_data( self::PRORATION_CART_TAG, $proration );
 
     return $prorated_price + $sign_up_fee;
   }
@@ -659,12 +665,228 @@ function get_item_data ( $other_data, $cart_item ) {
     }
 
     $item->add_meta_data( self::PRORATION_LINE_META, [
-      'rate'         => $proration['rate'],
-      'ratio'        => $proration['ratio'],
-      'full_price'   => $proration['full_price'],
-      'season_start' => $proration['season_start'],
-      'season_end'   => $proration['season_end'],
+      'rate'           => $proration['rate'],
+      'ratio'          => $proration['ratio'],
+      'full_price'     => $proration['full_price'],
+      'prorated_price' => $proration['prorated_price'],
+      'sign_up_fee'    => $proration['sign_up_fee'],
+      'season_start'   => $proration['season_start'],
+      'season_end'     => $proration['season_end'],
     ], true );
+  }
+
+  /**
+   * Copy each prorated line's proration from its product object onto its cart item.
+   *
+   * Hooked to `woocommerce_after_calculate_totals`, before WooCommerce saves the cart session.
+   * The product tag is lost when the cart reloads from the session, and the mini-cart renders
+   * without recalculating, so the displays read the copy on the cart item instead.
+   *
+   * @see atlas://plans/feature-configurable-proration.md
+   *
+   * @param  \WC_Cart $cart  The cart that was calculated.
+   *
+   * @return void
+   */
+  public static function copy_proration_to_cart_items( $cart ) {
+    // WCS's recurring cart clones are never prorated; only the main cart is shown and saved.
+    if ( ! empty( $cart->recurring_cart_key ) ) {
+      return;
+    }
+
+    $contents = $cart->get_cart_contents();
+    foreach ( $contents as $cart_item_key => $cart_item ) {
+      unset( $contents[ $cart_item_key ][ self::PRORATION_CART_TAG ] );
+
+      $product   = $cart_item['data'] ?? null;
+      $proration = $product instanceof \WC_Product ? $product->get_meta( self::PRORATION_CART_TAG ) : null;
+      if ( is_array( $proration ) && isset( $proration['prorated_price'] ) ) {
+        $contents[ $cart_item_key ][ self::PRORATION_CART_TAG ] = $proration;
+      }
+    }
+    $cart->set_cart_contents( $contents );
+  }
+
+  /**
+   * Show a prorated cart line's unit price as the full price struck through, then the prorated price.
+   *
+   * Hooked to `woocommerce_cart_item_price`, which the cart's price column and the mini-cart use.
+   * Outside a cart calculation the product returns its full price, so without this the line
+   * shows the full price while the totals charge the prorated one. The mini-cart has no subtotal
+   * column, so only there the price also carries the "Prorated through" note.
+   *
+   * @see atlas://plans/feature-configurable-proration.md
+   *
+   * @param  string $price          Formatted unit price.
+   * @param  array  $cart_item      WooCommerce cart item.
+   * @param  string $cart_item_key  Cart item key.
+   *
+   * @return string  The struck-through price pair, or $price unchanged.
+   */
+  public static function show_prorated_cart_item_price( $price, $cart_item, $cart_item_key ) {
+    // The mini-cart template wraps its item loop in these two actions; the filter has no other context.
+    $in_mini_cart = did_action( 'woocommerce_before_mini_cart_contents' ) > did_action( 'woocommerce_mini_cart_contents' );
+
+    return self::format_prorated_cart_price( $price, $cart_item, true, $in_mini_cart );
+  }
+
+  /**
+   * Show a prorated cart line's subtotal as the full price struck through, then the prorated
+   * subtotal and a "Prorated through" note.
+   *
+   * Hooked to `woocommerce_cart_item_subtotal`, which the cart and the checkout order review use.
+   * It replaces the WCS price string, whose amount is the full price.
+   *
+   * @see atlas://plans/feature-configurable-proration.md
+   *
+   * @param  string $subtotal       Formatted line subtotal.
+   * @param  array  $cart_item      WooCommerce cart item.
+   * @param  string $cart_item_key  Cart item key.
+   *
+   * @return string  The struck-through price pair and note, or $subtotal unchanged.
+   */
+  public static function show_prorated_cart_item_subtotal( $subtotal, $cart_item, $cart_item_key ) {
+    return self::format_prorated_cart_price( $subtotal, $cart_item, false, true );
+  }
+
+  /**
+   * Show a prorated order line's subtotal with the full price struck through and a
+   * "Prorated through" note.
+   *
+   * Hooked to `woocommerce_order_formatted_line_subtotal`, which the order received page,
+   * My Account order view and order emails use. The line already holds the prorated amount.
+   *
+   * @see atlas://plans/feature-configurable-proration.md
+   *
+   * @param  string         $subtotal  Formatted line subtotal.
+   * @param  \WC_Order_Item $item      The order line.
+   * @param  \WC_Order      $order     The order.
+   *
+   * @return string  The struck-through price pair and note, or $subtotal unchanged.
+   */
+  public static function show_prorated_order_line_subtotal( $subtotal, $item, $order ) {
+    if ( ! $item instanceof \WC_Order_Item_Product || ! $order instanceof \WC_Order ) {
+      return $subtotal;
+    }
+
+    $proration = $item->get_meta( self::PRORATION_LINE_META );
+    $markup    = self::get_proration_markup( $proration );
+    if ( $markup === null ) {
+      return $subtotal;
+    }
+
+    // The screens this serves call get_formatted_line_subtotal() without a tax mode, so it uses this option.
+    $charged = (float) $item->get_subtotal();
+    if ( get_option( 'woocommerce_tax_display_cart' ) !== 'excl' ) {
+      $charged += (float) $item->get_subtotal_tax();
+    }
+
+    $full = wc_price( $charged * $markup, [ 'currency' => $order->get_currency() ] );
+
+    return self::format_prorated_price( $full, $subtotal, $proration['season_end'], true );
+  }
+
+  /**
+   * Format a cart line price as the full price struck through, then the charged price.
+   *
+   * @param  string $html       The price WooCommerce would show.
+   * @param  mixed  $cart_item  WooCommerce cart item.
+   * @param  bool   $per_unit   True for the unit price, false for the line subtotal.
+   * @param  bool   $with_note  True to add the "Prorated through" note under the price.
+   *
+   * @return string  The struck-through price pair, or $html unchanged.
+   */
+  private static function format_prorated_cart_price( $html, $cart_item, bool $per_unit, bool $with_note ) {
+    if ( ! is_array( $cart_item ) || ! isset( $cart_item['line_subtotal'] ) || ! WC()->cart ) {
+      return $html;
+    }
+
+    $proration = $cart_item[ self::PRORATION_CART_TAG ] ?? null;
+    $markup    = self::get_proration_markup( $proration );
+    if ( $markup === null ) {
+      return $html;
+    }
+
+    // Start from the amount the totals charged, so tax display and quantity match the cart totals.
+    $charged = (float) $cart_item['line_subtotal'];
+    if ( WC()->cart->display_prices_including_tax() ) {
+      $charged += (float) ( $cart_item['line_subtotal_tax'] ?? 0 );
+    }
+    if ( $per_unit ) {
+      $charged /= max( 1, (int) $cart_item['quantity'] );
+    }
+
+    return self::format_prorated_price( wc_price( $charged * $markup ), wc_price( $charged ), $proration['season_end'], $with_note );
+  }
+
+  /**
+   * Build the prorated price markup: full price struck through, charged price, optional note.
+   *
+   * Plain tags rather than wc_format_sale_price(): its screen-reader sentences survive in
+   * plain-text order emails, which strip tags but not text.
+   *
+   * @param  string $full        Formatted full price.
+   * @param  string $charged     Formatted charged price.
+   * @param  string $season_end  Last day of the proration season, Y-m-d.
+   * @param  bool   $with_note   True to add the "Prorated through" note under the price.
+   *
+   * @return string  The price markup.
+   */
+  private static function format_prorated_price( string $full, string $charged, string $season_end, bool $with_note ): string {
+    $html = '<del>' . $full . '</del> <span class="wicket-mship-prorated-price">' . $charged . '</span>';
+    if ( ! $with_note ) {
+      return $html;
+    }
+
+    /* translators: %s: last day of the membership season, in the site's date format. */
+    $note = sprintf( __( 'Prorated through %s', 'wicket-memberships' ), self::format_proration_end( $season_end ) );
+
+    // The line break keeps the note on its own line in plain-text emails, which drop the <br>.
+    return $html . "<br />\n" . '<small class="wicket-mship-proration-note">' . esc_html( $note ) . '</small>';
+  }
+
+  /**
+   * Get how many times the charged amount the full price of a prorated line is.
+   *
+   * Scaling the charged amount, rather than recomputing the full one, keeps tax and quantity
+   * exactly as WooCommerce applied them. Both amounts include the sign-up fee, which is never prorated.
+   *
+   * @param  mixed $proration  The cart tag or order line meta.
+   *
+   * @return float|null  Full price divided by charged price, above 1; or null when the line was
+   *                     not prorated, `wicket_mship_prorated_price` raised it back to full, or the
+   *                     order predates the stored prorated price.
+   */
+  private static function get_proration_markup( $proration ): ?float {
+    if ( ! is_array( $proration ) || ! isset( $proration['full_price'], $proration['prorated_price'], $proration['season_end'] ) ) {
+      return null;
+    }
+
+    $sign_up_fee = (float) ( $proration['sign_up_fee'] ?? 0 );
+    $full        = (float) $proration['full_price'] + $sign_up_fee;
+    $charged     = (float) $proration['prorated_price'] + $sign_up_fee;
+    $decimals    = wc_get_price_decimals();
+
+    // A charge of zero has nothing to scale from.
+    if ( $charged <= 0 || round( $charged, $decimals ) >= round( $full, $decimals ) ) {
+      return null;
+    }
+
+    return $full / $charged;
+  }
+
+  /**
+   * Format the last day of a proration season in the site's date format.
+   *
+   * @param  string $season_end  MDP calendar day, Y-m-d.
+   *
+   * @return string  The localised date.
+   */
+  private static function format_proration_end( string $season_end ): string {
+    // A season day has no time or zone; formatting it in UTC keeps the same calendar day.
+    $utc = new \DateTimeZone( 'UTC' );
+
+    return wp_date( wc_date_format(), ( new \DateTimeImmutable( $season_end, $utc ) )->getTimestamp(), $utc );
   }
 
   /**
