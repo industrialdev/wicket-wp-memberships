@@ -366,8 +366,8 @@ class Membership_Config {
       $membership_default_end_dt->modify('+1 year');
     }
 
-    // Use default end date unless a matching season overrides it
-    $selected_end_dt = $membership_default_end_dt;
+    // Use default end date unless a matching season overrides it. Like every term, it ends at MDP 23:59:59.
+    $selected_end_dt = Utilities::get_mdp_day_end( $membership_default_end_dt->format( 'c' ) );
 
     // Compare using MDP timezone DateTime math
     foreach ($seasons as $season ) {
@@ -567,9 +567,10 @@ class Membership_Config {
     $membership_start_dt = Utilities::get_mdp_day_start( $start_iso );
     $membership_start_dt->setTimezone( $mdp_timezone );
 
-    // Default end when no configured season covers the start.
+    // Default end when no configured season covers the start. Like every term, it ends at MDP 23:59:59.
     $selected_end_dt = clone $membership_start_dt;
     $selected_end_dt->modify( '+1 year' );
+    $selected_end_dt = Utilities::get_mdp_day_end( $selected_end_dt->format( 'c' ) );
 
     if ( is_array( $seasons ) ) {
       foreach ( $seasons as $season ) {
