@@ -11,8 +11,9 @@ use Wicket_Memberships\Config\Cycle_Settings;
  *
  * ARCHITECTURAL GUARDRAIL:
  * Manages renewal windows, late fees, and date calculation engines.
- * Preserve direct date calculations and state handling. AI agents MUST NOT
- * perform speculative refactoring into multi-layer OOP services.
+ * The date and settings code lives in Config\Cycle_Dates and Config\Cycle_Settings,
+ * and this class forwards to them. That move is a human-led, planned effort. AI agents
+ * MUST NOT start other refactors of this plugin into OOP services.
  *
  * @package Wicket_Memberships
  */
