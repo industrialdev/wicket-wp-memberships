@@ -45,6 +45,11 @@ class Cycle_Dates {
   private $config_id;
 
   /**
+   * @var Cycle_Settings
+   */
+  private $settings;
+
+  /**
    * Set up the calculator.
    *
    * @param array|false|null $cycle_data            The config cycle data.
@@ -61,6 +66,68 @@ class Cycle_Dates {
     $this->late_onboarding_data = $late_onboarding_data;
     $this->seasonal_end_filter  = $seasonal_end_filter;
     $this->config_id            = (int) $config_id;
+    $this->settings             = new Cycle_Settings( $cycle_data, $renewal_window_data, $late_fee_window_data );
+  }
+
+  /**
+   * Get the full date set of a term: start, end, grace expiry and early renewal.
+   *
+   * A new membership starts on start_date, or today. A renewal starts the day after the current
+   * one ends. expires_at is set only with a grace period, early_renew_at only with a renewal window.
+   *
+   * @param array|false|null $membership  Current membership data. A renewal needs membership_ends_at.
+   *
+   * @return array{start_date:string,end_date:string,expires_at?:string,early_renew_at?:string}
+   */
+  public function for_membership( $membership = [] ) {
+    $dates  = $this->term_dates( $membership );
+    $dates += $this->grace_expiry( $dates['end_date'] );
+    $dates += $this->early_renewal( $dates['end_date'] );
+
+    return $dates;
+  }
+
+  /**
+   * Get the early renewal opening for a membership that ends at $end_date_iso.
+   *
+   * It is MDP midnight of the end's MDP calendar day minus the renewal window. A 77-day window on a
+   * Dec 31 end opens Oct 15: Oct 15 to Dec 30 is 77 days, and the end day does not count.
+   *
+   * @param string $end_date_iso  Membership end, ISO 8601. Typically an MDP end of day as UTC.
+   *
+   * @return string|null UTC ISO 8601, or null when no renewal window is set.
+   */
+  public function early_renew_at_for_end( $end_date_iso ) {
+    $early_renewal_in_days = $this->settings->renewal_window_days();
+    if ( empty( $early_renewal_in_days ) ) {
+      return null;
+    }
+
+    $early_renew_date_string = $this->mdp_local_ymd( $end_date_iso, '-' . $early_renewal_in_days . ' days' );
+    return Utilities::get_mdp_day_start( $early_renew_date_string )->format( 'c' );
+  }
+
+  /**
+   * Check whether a renewal is being attempted before the renewal window opens.
+   *
+   * A value is returned only when the renewal is NOT allowed. Callers treat a non-empty return as blocked.
+   *
+   * @param array       $membership  Current membership data. Needs membership_ends_at.
+   * @param string|null $date        Date to test instead of now (any strtotime() format).
+   *
+   * @return string|null The window opening (UTC ISO 8601) when blocked, null when the renewal is allowed.
+   */
+  public function is_valid_renewal_date( $membership, $date = null ) {
+    $current_timestamp = $date ? strtotime( $date ) : time();
+
+    // The window opens N days before the CURRENT membership's end.
+    $early_renew_at = $this->early_renew_at_for_end( $membership['membership_ends_at'] );
+
+    if ( $early_renew_at !== null && $current_timestamp < strtotime( $early_renew_at ) ) {
+      return $early_renew_at;
+    }
+
+    return null;
   }
 
   /**
@@ -307,6 +374,39 @@ class Cycle_Dates {
     }
 
     return $end_date;
+  }
+
+  /**
+   * Get the expiry date, which is the end date plus the grace period.
+   *
+   * @param string $end_date_iso  Term end, ISO 8601.
+   *
+   * @return array{expires_at?:string} Empty when there is no grace period.
+   */
+  private function grace_expiry( $end_date_iso ) {
+    $grace_period_in_days = $this->settings->late_fee_window_days();
+    if ( empty( $grace_period_in_days ) ) {
+      return [];
+    }
+
+    // Count from the MDP calendar day of the end. A UTC Y-m-d of an MDP end of day is the next day
+    // for a zone behind UTC, which would start the grace period one day late.
+    $expires_date_string = $this->mdp_local_ymd( $end_date_iso, '+' . $grace_period_in_days . ' days' );
+
+    return [ 'expires_at' => Utilities::get_mdp_day_end( $expires_date_string )->format( 'c' ) ];
+  }
+
+  /**
+   * Get the early renewal opening of this term, counted back from its own end.
+   *
+   * @param string $end_date_iso  Term end, ISO 8601.
+   *
+   * @return array{early_renew_at?:string} Empty when there is no renewal window.
+   */
+  private function early_renewal( $end_date_iso ) {
+    $early_renew_at = $this->early_renew_at_for_end( $end_date_iso );
+
+    return $early_renew_at === null ? [] : [ 'early_renew_at' => $early_renew_at ];
   }
 
   /**
