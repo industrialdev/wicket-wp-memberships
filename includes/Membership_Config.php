@@ -299,12 +299,15 @@ class Membership_Config {
 
   private function get_anniversary_start_date( $membership = [] ) {
 
-    // Is this a new membership or a renewal?
-    $is_new_membership = empty( $membership );
+    // A renewal needs membership_ends_at; anything else is a new membership.
+    $is_new_membership = empty( $membership ) || ! isset( $membership['membership_ends_at'] );
 
     if (!$is_new_membership) {
       // Step a day on the MDP calendar: a UTC +1 day is 23 or 25 MDP hours across a DST change.
       $utc_date = Utilities::get_mdp_day_start( $this->mdp_local_ymd( $membership['membership_ends_at'], '+1 day' ) );
+    } elseif ( ! empty( $membership['start_date'] ) ) {
+      // A new membership may start on a given day.
+      $utc_date = Utilities::get_mdp_day_start( $membership['start_date'] );
     } else {
       // For new membership: today at midnight in MDP timezone
       $utc_date = Utilities::get_mdp_day_start('now');
@@ -316,12 +319,15 @@ class Membership_Config {
 
   private function get_seasonal_start_date( $membership = [] ) {
 
-    // Is this a new membership or a renewal?
-    $is_new_membership = empty($membership);
+    // A renewal needs membership_ends_at; anything else is a new membership.
+    $is_new_membership = empty( $membership ) || ! isset( $membership['membership_ends_at'] );
 
     if (!$is_new_membership) {
       // Step a day on the MDP calendar: a UTC +1 day is 23 or 25 MDP hours across a DST change.
       $utc_date = Utilities::get_mdp_day_start( $this->mdp_local_ymd( $membership['membership_ends_at'], '+1 day' ) );
+    } elseif ( ! empty( $membership['start_date'] ) ) {
+      // A new membership may start on a given day.
+      $utc_date = Utilities::get_mdp_day_start( $membership['start_date'] );
     } else {
       // For new membership: today at midnight in MDP timezone
       $utc_date = Utilities::get_mdp_day_start('now');
@@ -346,7 +352,9 @@ class Membership_Config {
     // Get MDP timezone, fallback to UTC
     $mdp_timezone = Utilities::get_mdp_timezone();
 
-    $is_new_membership = empty($membership);
+    // A renewal needs membership_ends_at; anything else is a new membership.
+    $is_new_membership = empty( $membership ) || ! isset( $membership['membership_ends_at'] );
+    $has_given_start   = $is_new_membership && ! empty( $membership['start_date'] );
     $seasons = $this->get_calendar_seasons();
 
     // Validation blocks saving a calendar config with no seasons; log it and use the one-year term.
@@ -361,6 +369,12 @@ class Membership_Config {
       $membership_start_dt = Utilities::get_mdp_day_start( $this->mdp_local_ymd( $membership['membership_ends_at'], '+1 day' ) );
       $membership_start_dt->setTimezone($mdp_timezone);
       
+      $membership_default_end_dt = clone $membership_start_dt;
+      $membership_default_end_dt->modify('+1 year -1 day');
+    } elseif ( $has_given_start ) {
+      $membership_start_dt = Utilities::get_mdp_day_start( $membership['start_date'] );
+      $membership_start_dt->setTimezone($mdp_timezone);
+
       $membership_default_end_dt = clone $membership_start_dt;
       $membership_default_end_dt->modify('+1 year -1 day');
     } else {
@@ -397,6 +411,11 @@ class Membership_Config {
     // Extract date string and use get_mdp_day_end helper for consistency
     $end_date = $selected_end_dt->setTimezone( new \DateTimeZone('UTC') )->format('c');
 
+    // A term with a given start (imports) skips the filter, as before.
+    if ( $has_given_start ) {
+      return $end_date;
+    }
+
     /**
      * Filters the end date of a calendar-cycle membership.
      *
@@ -408,7 +427,7 @@ class Membership_Config {
      * Fires wherever get_membership_dates() runs on a calendar cycle: order processing (new
      * memberships and renewals) and admin status changes that recalculate dates. Not for
      * anniversary cycles, bundles (Membership_Bundle_Config) or imports with an explicit start
-     * (get_membership_dates_for_start()).
+     * (a given start_date).
      *
      * @since 1.0.123
      *
@@ -469,11 +488,11 @@ class Membership_Config {
   /**
    * Determine the start and end dates (plus expiry and early renewal) from the config.
    *
-   * A new membership starts today; a renewal starts the day after the current one ends.
+   * A new membership starts on start_date, or today. A renewal starts the day after the current one ends.
    * All dates are MDP day boundaries, returned as UTC ISO 8601.
    *
-   * @param  array $membership  Current membership data (needs membership_ends_at) for a renewal;
-   *                            empty for a new membership.
+   * @param  array $membership  Current membership data. A renewal needs membership_ends_at.
+   *                            Without it the membership is new; an optional start_date sets its start.
    *
    * @return array{start_date:string,end_date:string,expires_at?:string,early_renew_at?:string}
    */
@@ -587,104 +606,16 @@ class Membership_Config {
   }
 
   /**
-   * Resolve the end date for a calendar-cycle membership whose term starts at
-   * $start_iso: the end of the configured season that contains the start, falling
-   * back to a one-year term (ending the day before the anniversary) when no season covers it. Mirrors the matching loop in
-   * get_seasonal_end_date() but anchors to an explicit start instead of 'now'.
+   * Compute the full membership date set for a term that starts on a given day.
    *
-   * @param string $start_iso ISO 8601 start datetime.
-   * @return string ISO 8601 end datetime (MDP end-of-day, expressed as UTC).
-   */
-  private function season_end_containing( $start_iso ) {
-    $mdp_timezone = Utilities::get_mdp_timezone();
-    $seasons = $this->get_calendar_seasons();
-
-    $membership_start_dt = Utilities::get_mdp_day_start( $start_iso );
-    $membership_start_dt->setTimezone( $mdp_timezone );
-
-    // Default end when no configured season covers the start. Like every term, it ends at MDP 23:59:59.
-    $selected_end_dt = clone $membership_start_dt;
-    $selected_end_dt->modify( '+1 year -1 day' );
-    $selected_end_dt = Utilities::get_mdp_day_end( $selected_end_dt->format( 'c' ) );
-
-    if ( is_array( $seasons ) ) {
-      foreach ( $seasons as $season ) {
-        $season_start_mdp = ( new \DateTime( $season['start_date'] ) )->setTimezone( $mdp_timezone );
-        $season_end_mdp   = ( new \DateTime( $season['end_date'] ) )->setTimezone( $mdp_timezone );
-        if ( $membership_start_dt >= $season_start_mdp && $membership_start_dt <= $season_end_mdp ) {
-          $selected_end_dt = $season_end_mdp;
-        }
-      }
-    }
-
-    return $selected_end_dt->setTimezone( new \DateTimeZone( 'UTC' ) )->format( 'c' );
-  }
-
-  /**
-   * Compute the full membership date set anchored to an explicit start date.
-   *
-   * The importer's entry point. The importer knows the real start (the member's
-   * admit date) but is NOT a renewal, so it must not call get_membership_dates():
-   * that method splits new vs renewal on empty($membership) and builds every date
-   * off 'now' for a new membership, ignoring any passed membership_starts_at, and
-   * a non-empty array selects the renewal branch. This method takes the start as
-   * a direct argument and reuses the same anniversary / seasonal / grace /
-   * early-renew math (Utilities::get_mdp_day_*, get_calendar_seasons,
-   * get_late_fee_window_days, get_renewal_window_days), so the day-boundary engine
-   * stays in one place. Existing callers of get_membership_dates() are unchanged.
+   * The importer's entry point. Same as get_membership_dates() with a start_date.
    *
    * @param string $starts_iso Start date (Y-m-d or ISO 8601).
-   * @return array{start_date:string,end_date:string,expires_at:string,early_renew_at:string}
+   *
+   * @return array{start_date:string,end_date:string,expires_at?:string,early_renew_at?:string}
    */
   public function get_membership_dates_for_start( $starts_iso ) {
-    $cycle_data = $this->get_cycle_data();
-
-    $dates = [];
-    $dates['start_date'] = Utilities::get_mdp_day_start( $starts_iso )->format( 'c' );
-
-    if ( $cycle_data['cycle_type'] === 'anniversary' ) {
-      $period_count = ! empty( $cycle_data['anniversary_data']['period_count'] ) && is_numeric( $cycle_data['anniversary_data']['period_count'] )
-        ? $cycle_data['anniversary_data']['period_count'] : 1;
-      $period_type = ! in_array( $cycle_data['anniversary_data']['period_type'], [ 'year', 'month', 'day' ], true )
-        ? 'year' : $cycle_data['anniversary_data']['period_type'];
-
-      // Count the period from the start's MDP calendar day; its UTC day is a day early east of UTC.
-      // Terms start at 00:00:00 and end at 23:59:59, so end the day before the anniversary;
-      // the renewal then starts on the anniversary itself and keeps the start day.
-      $the_end_date = $this->anniversary_end_ymd( $dates['start_date'], $period_count, $period_type );
-      if ( in_array( $period_type, [ 'year', 'month' ], true )
-        && ! empty( $cycle_data['anniversary_data']['align_end_dates_enabled'] )
-        && $cycle_data['anniversary_data']['align_end_dates_enabled'] !== false ) {
-        switch ( $cycle_data['anniversary_data']['align_end_dates_type'] ) {
-          // These snap from the anniversary itself; the day before would pull a start on the 1st or 15th back a month.
-          case 'first-day-of-month':
-            $the_end_date = date( 'Y-m-01', strtotime( $the_end_date . ' +1 day' ) );
-            break;
-          case '15th-of-month':
-            $the_end_date = date( 'Y-m-15', strtotime( $the_end_date . ' +1 day' ) );
-            break;
-          case 'last-day-of-month':
-            $the_end_date = date( 'Y-m-t', strtotime( $the_end_date ) );
-            break;
-        }
-      }
-      $dates['end_date'] = Utilities::get_mdp_day_end( $the_end_date )->format( 'c' );
-    } else {
-      $dates['end_date'] = $this->season_end_containing( $dates['start_date'] );
-    }
-
-    $grace_period_in_days = $this->get_late_fee_window_days();
-    if ( ! empty( $grace_period_in_days ) ) {
-      $expires_date_string = $this->mdp_local_ymd( $dates['end_date'], '+' . $grace_period_in_days . ' days' );
-      $dates['expires_at'] = Utilities::get_mdp_day_end( $expires_date_string )->format( 'c' );
-    }
-
-    $early_renew_at = $this->get_early_renew_at_for_end( $dates['end_date'] );
-    if ( $early_renew_at !== null ) {
-      $dates['early_renew_at'] = $early_renew_at;
-    }
-
-    return $dates;
+    return $this->get_membership_dates( [ 'start_date' => $starts_iso ] );
   }
 
   /**
