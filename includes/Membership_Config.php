@@ -2,6 +2,7 @@
 namespace Wicket_Memberships;
 
 use Wicket_Memberships\Config\Cycle_Dates;
+use Wicket_Memberships\Config\Cycle_Settings;
 
 /**
  * Membership configuration model.
@@ -46,11 +47,7 @@ class Membership_Config {
    * @return int|bool Integer, false otherwise
    */
   public function get_renewal_window_days() {
-    if ( isset( $this->renewal_window_data['days_count'] ) && is_numeric( $this->renewal_window_data['days_count'] ) ) {
-      return intval( $this->renewal_window_data['days_count'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->renewal_window_days();
   }
 
   /**
@@ -60,11 +57,7 @@ class Membership_Config {
    * @return string|bool String, false otherwise
    */
   public function get_renewal_window_callout_header($lang = 'en') {
-    if ( isset( $this->renewal_window_data['locales'][$lang]['callout_header'] ) ) {
-      return sanitize_text_field( $this->renewal_window_data['locales'][$lang]['callout_header'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->renewal_window_callout( 'callout_header', $lang );
   }
 
   /**
@@ -74,11 +67,7 @@ class Membership_Config {
    * @return string|bool String, false otherwise
    */
   public function get_renewal_window_callout_content($lang = 'en') {
-    if ( isset( $this->renewal_window_data['locales'][$lang]['callout_content'] ) ) {
-      return sanitize_text_field( $this->renewal_window_data['locales'][$lang]['callout_content'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->renewal_window_callout( 'callout_content', $lang );
   }
 
   /**
@@ -88,11 +77,7 @@ class Membership_Config {
    * @return string|bool String, false otherwise
    */
   public function get_renewal_window_callout_button_label($lang = 'en') {
-    if ( isset( $this->renewal_window_data['locales'][$lang]['callout_button_label'] ) ) {
-      return sanitize_text_field( $this->renewal_window_data['locales'][$lang]['callout_button_label'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->renewal_window_callout( 'callout_button_label', $lang );
   }
 
   /**
@@ -132,11 +117,7 @@ class Membership_Config {
    * @return int|bool Integer, false otherwise
    */
   public function get_late_fee_window_product_id() {
-    if ( isset( $this->late_fee_window_data['product_id'] ) ) {
-      return intval( $this->late_fee_window_data['product_id'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->late_fee_window_product_id();
   }
 
   /**
@@ -145,11 +126,7 @@ class Membership_Config {
    * @return int|bool Integer, false otherwise
    */
   public function get_late_fee_window_days() {
-    if ( isset( $this->late_fee_window_data['days_count'] ) && is_numeric( $this->late_fee_window_data['days_count'] ) ) {
-      return intval( $this->late_fee_window_data['days_count'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->late_fee_window_days();
   }
 
   /**
@@ -159,11 +136,7 @@ class Membership_Config {
    * @return string|bool String, false otherwise
    */
   public function get_late_fee_window_callout_header($lang = 'en') {
-    if ( isset( $this->late_fee_window_data['locales'][$lang]['callout_header'] ) ) {
-      return sanitize_text_field( $this->late_fee_window_data['locales'][$lang]['callout_header'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->late_fee_window_callout( 'callout_header', $lang );
   }
 
   /**
@@ -173,11 +146,7 @@ class Membership_Config {
    * @return string|bool String, false otherwise
    */
   public function get_late_fee_window_callout_content($lang = 'en') {
-    if ( isset( $this->late_fee_window_data['locales'][$lang]['callout_content'] ) ) {
-      return sanitize_text_field( $this->late_fee_window_data['locales'][$lang]['callout_content'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->late_fee_window_callout( 'callout_content', $lang );
   }
 
   /**
@@ -187,11 +156,7 @@ class Membership_Config {
    * @return string|bool String, false otherwise
    */
   public function get_late_fee_window_callout_button_label($lang = 'en') {
-    if ( isset( $this->late_fee_window_data['locales'][$lang]['callout_button_label'] ) ) {
-      return sanitize_text_field( $this->late_fee_window_data['locales'][$lang]['callout_button_label'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->late_fee_window_callout( 'callout_button_label', $lang );
   }
 
   /**
@@ -215,11 +180,7 @@ class Membership_Config {
    * @return string|bool String, false otherwise
    */
   public function get_cycle_type() {
-    if ( isset( $this->cycle_data['cycle_type'] ) && in_array( $this->cycle_data['cycle_type'], [ 'calendar', 'anniversary' ] ) ) {
-      return $this->cycle_data['cycle_type'];
-    }
-
-    return false;
+    return $this->cycle_settings()->cycle_type();
   }
 
   public function get_calendar_seasons() {
@@ -231,14 +192,16 @@ class Membership_Config {
   }
 
   public function get_period_data() {
-    if( $this->get_cycle_type() == 'anniversary') {
-      $period['period_count'] = $this->cycle_data['anniversary_data']['period_count'];
-      $period['period_type'] = $this->cycle_data['anniversary_data']['period_type'];
-    } else {
-      $period['period_count'] = 1;
-      $period['period_type'] = 'year';
-    }
-    return $period;
+    return $this->cycle_settings()->period_data();
+  }
+
+  /**
+   * Build the settings lookups for this config, from the constructor copy of the meta.
+   *
+   * @return Cycle_Settings
+   */
+  private function cycle_settings() {
+    return new Cycle_Settings( $this->cycle_data, $this->renewal_window_data, $this->late_fee_window_data );
   }
 
   /**
