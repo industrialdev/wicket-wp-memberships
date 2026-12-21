@@ -1363,10 +1363,31 @@ class Membership_Bundle_WP_REST_Controller extends \WP_REST_Controller {
    * found, the request is promoted to "existing" mode so that membership is
    * end-dated (cancelled) and replaced by the bundle seat; otherwise it stays
    * a plain "new" add.
+   *
+   * Products a site hides from the portal (the
+   * wicket_mship_bundle_portal_product_visible filter) are rejected here too,
+   * since the product ID comes from the client and the modal's list is not
+   * a security boundary.
+   *
+   * @see Membership_Bundle_Admin_Controller::is_portal_add_product_allowed()
+   *
+   * @param \WP_REST_Request $request Route request: bundle_post_id, mode, tier_post_id, person_uuid, product_id?, variation_id?.
+   *
+   * @return WP_REST_Response 200 with the add result, 400 on an invalid mode, a hidden product or a failed add.
    */
   public function add_member_to_bundle_mine( \WP_REST_Request $request ) {
     if ( 'new' !== sanitize_text_field( (string) $request->get_param( 'mode' ) ) ) {
       return new WP_REST_Response( [ 'error' => 'mode must be "new".', 'code' => 'invalid_mode' ], 400 );
+    }
+
+    $requested_variation_id = (int) $request->get_param( 'variation_id' );
+    if ( ! Membership_Bundle_Admin_Controller::is_portal_add_product_allowed(
+      (int) $request->get_param( 'bundle_post_id' ),
+      (int) $request->get_param( 'tier_post_id' ),
+      (int) $request->get_param( 'product_id' ),
+      $requested_variation_id > 0 ? $requested_variation_id : null
+    ) ) {
+      return new WP_REST_Response( [ 'error' => 'This product is not available for your membership bundle.', 'code' => 'product_not_available' ], 400 );
     }
 
     $request->set_param( 'existing_membership_post_id', null );
