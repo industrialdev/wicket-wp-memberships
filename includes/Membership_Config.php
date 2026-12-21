@@ -257,17 +257,7 @@ class Membership_Config {
    * @return string|null  The window's opening (UTC ISO 8601) when blocked, null when renewal is allowed.
    */
   public function is_valid_renewal_date( $membership, $date = null ) {
-    if( $date ) {
-      $current_timestamp = strtotime( $date );
-    } else {
-      $current_timestamp = time();
-    }
-    // The window opens N days before the CURRENT membership's end.
-    $early_renew_at = $this->get_early_renew_at_for_end( $membership['membership_ends_at'] );
-
-    if( $early_renew_at !== null && $current_timestamp < strtotime( $early_renew_at ) ) {
-      return $early_renew_at;
-    }
+    return $this->cycle_dates()->is_valid_renewal_date( $membership, $date );
   }
 
   /**
@@ -283,13 +273,7 @@ class Membership_Config {
    * @return string|null  UTC ISO 8601, or null when no renewal window is configured.
    */
   public function get_early_renew_at_for_end( $end_date_iso ) {
-    $early_renewal_in_days = $this->get_renewal_window_days();
-    if ( empty( $early_renewal_in_days ) ) {
-      return null;
-    }
-
-    $early_renew_date_string = $this->mdp_local_ymd( $end_date_iso, '-' . $early_renewal_in_days . ' days' );
-    return Utilities::get_mdp_day_start( $early_renew_date_string )->format( 'c' );
+    return $this->cycle_dates()->early_renew_at_for_end( $end_date_iso );
   }
 
   /**
@@ -312,53 +296,7 @@ class Membership_Config {
       $cycle_data['calendar_items'] = $this->cycle_data['calendar_items'];
     }
 
-    $dates = $this->cycle_dates( $cycle_data )->term_dates( $membership );
-
-    $grace_period_in_days = $this->get_late_fee_window_days();
-    if (!empty($grace_period_in_days)) {
-      // Anchor the grace window to the MDP calendar day of end_date, not the UTC
-      // instant. end_date is an MDP end-of-day (23:59:59) returned as UTC, which
-      // for a zone behind UTC lands on the NEXT UTC day; taking Y-m-d in UTC would
-      // start the grace window one day late.
-      $expires_date_string = $this->mdp_local_ymd( $dates['end_date'], '+' . $grace_period_in_days . ' days' );
-      $dates['expires_at'] = Utilities::get_mdp_day_end($expires_date_string)->format('c');
-    }
-
-    // This membership's own early-renewal opening, counted back from its end.
-    $early_renew_at = $this->get_early_renew_at_for_end( $dates['end_date'] );
-    if ( $early_renew_at !== null ) {
-      $dates['early_renew_at'] = $early_renew_at;
-    }
-
-    return $dates;
-  }
-
-  /**
-   * Convert an ISO datetime to its Y-m-d in the MDP timezone, optionally after a
-   * relative modify ('+5 days', '-30 days'). Day boundaries returned by
-   * Utilities::get_mdp_day_* are MDP-local instants expressed as UTC; truncating
-   * them in UTC lands on the wrong calendar day for any zone offset from UTC.
-   * Converting back to the MDP timezone first recovers the intended local day.
-   *
-   * A bare Y-m-d (e.g. from Helper::get_post_meta() copied into user meta) is already an MDP
-   * calendar day, so it is built in the MDP timezone rather than read as UTC midnight.
-   *
-   * @param string $iso_date ISO 8601 datetime (typically a get_mdp_day_* result) or a bare Y-m-d.
-   * @param string $modify   Optional relative modify applied in the MDP timezone.
-   * @return string Y-m-d in the MDP timezone.
-   */
-  private function mdp_local_ymd( $iso_date, $modify = '' ) {
-    $mdp_timezone = Utilities::get_mdp_timezone();
-    if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', trim( (string) $iso_date ) ) ) {
-      $dt = new \DateTime( trim( $iso_date ), $mdp_timezone );
-    } else {
-      $dt = new \DateTime( $iso_date );
-      $dt->setTimezone( $mdp_timezone );
-    }
-    if ( $modify !== '' ) {
-      $dt->modify( $modify );
-    }
-    return $dt->format( 'Y-m-d' );
+    return $this->cycle_dates( $cycle_data )->for_membership( $membership );
   }
 
   /**
