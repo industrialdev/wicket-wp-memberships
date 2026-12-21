@@ -176,7 +176,8 @@ class Cycle_Dates {
    * @return array|false The first matching season, or false.
    */
   public function current_calendar_season() {
-    foreach ( $this->seasons_containing( new \DateTime( 'now' ) ) as $season ) {
+    // Compare at whole-second precision: a season ends at :59, so "now" with fractions would miss its last second.
+    foreach ( $this->seasons_containing( new \DateTime( '@' . strtotime( 'now' ) ) ) as $season ) {
       if ( $season['active'] ) {
         return $season;
       }
@@ -193,6 +194,10 @@ class Cycle_Dates {
    * @return string|null Y-m-d in the MDP timezone, or null when no season contains the date.
    */
   public function season_start_for_date( $iso ) {
+    if ( ! is_array( $this->calendar_seasons() ) ) {
+      return null;
+    }
+
     $mdp_timezone = Utilities::get_mdp_timezone();
     $target       = ( new \DateTime( $iso ) )->setTimezone( $mdp_timezone );
 
