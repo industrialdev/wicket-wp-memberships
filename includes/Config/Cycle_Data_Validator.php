@@ -37,15 +37,15 @@ class Cycle_Data_Validator {
   }
 
   /**
-   * Sanitize cycle_data: normalize the season dates of a calendar cycle.
+   * Sanitize cycle_data: normalize the season dates of a calendar cycle and sort the seasons by start date.
    *
    * @param mixed $value  The cycle_data value.
    *
-   * @return mixed The value, with normalized season dates for a calendar cycle.
+   * @return mixed The value, with normalized and sorted seasons for a calendar cycle.
    */
   public function sanitize( $value ) {
     if ( is_array( $value ) && ( $value['cycle_type'] ?? null ) === 'calendar' && is_array( $value['calendar_items'] ?? null ) ) {
-      $value['calendar_items'] = $this->normalize_calendar_season_dates( $value['calendar_items'] );
+      $value['calendar_items'] = $this->sort_calendar_seasons( $this->normalize_calendar_season_dates( $value['calendar_items'] ) );
     }
 
     return $value;
@@ -167,6 +167,10 @@ class Cycle_Data_Validator {
       }
     }
 
+    // The admin UI adds a new season at the end of the list, so the list may be out of date order.
+    // Check the gaps in date order, as the list is saved.
+    $value['calendar_items'] = $this->sort_calendar_seasons( $value['calendar_items'] );
+
     // Validate that the season start right after the previous season
     $seasons = $value['calendar_items'];
     foreach ( $seasons as $i => $season ) {
@@ -241,6 +245,42 @@ class Cycle_Data_Validator {
         $errors->add( 'rest_invalid_param_proration_rate', __( 'The proration rate must be daily, weekly, monthly, quarterly, semi-annually, or annually.', 'wicket-memberships' ), array( 'status' => 400 ) );
       }
     }
+  }
+
+  /**
+   * Sort calendar seasons by start date, oldest first, and number the list from 0.
+   *
+   * A season with a missing or unparseable start date sorts first. Validation reports it.
+   *
+   * @param array $calendar_items  List of season items.
+   *
+   * @return array The sorted list. A value that is not an array comes back as it was.
+   */
+  public function sort_calendar_seasons( $calendar_items ) {
+    if ( ! is_array( $calendar_items ) ) {
+      return $calendar_items;
+    }
+
+    usort( $calendar_items, function ( $a, $b ) {
+      return $this->season_start_time( $a ) <=> $this->season_start_time( $b );
+    } );
+
+    return $calendar_items;
+  }
+
+  /**
+   * Get the start of a season as a timestamp, for sorting.
+   *
+   * @param mixed $item  A season item.
+   *
+   * @return int The timestamp, or 0 when the item has no parseable start date.
+   */
+  private function season_start_time( $item ) {
+    if ( ! is_array( $item ) ) {
+      return 0;
+    }
+
+    return (int) strtotime( (string) ( $item['start_date'] ?? '' ) );
   }
 
   /**
