@@ -1016,16 +1016,59 @@ class Utilities {
     return ! empty( Helper::get_membership_category_ids() );
   }
 
-  function set_subscription_postmeta_suborg_uuid() {
-    if(!empty($_REQUEST['wicket_sub_org_select_uuid'])) {
-      wc_update_order_item_meta( $_REQUEST['wicket_update_suborg_item_id'], '_org_uuid', $_REQUEST['wicket_sub_org_select_uuid'] );
+  /**
+   * Save the organization chosen in the org-search metabox to the subscription.
+   *
+   * Written to every membership line that has no organization yet, since each line creates its own
+   * membership. Lines that already have one keep it.
+   *
+   * @see Utilities::get_items_missing_org_uuid()
+   *
+   * @param  int  $subscription_id  Subscription being saved.
+   *
+   * @return void
+   */
+  function set_subscription_postmeta_suborg_uuid( $subscription_id ) {
+    if ( empty( $_REQUEST['wicket_sub_org_select_uuid'] ) ) {
+      return;
     }
+    $sub = wcs_get_subscription( $subscription_id );
+    if ( empty( $sub ) ) {
+      return;
+    }
+    $org_uuid = sanitize_text_field( wp_unslash( $_REQUEST['wicket_sub_org_select_uuid'] ) );
+    foreach ( $this->get_items_missing_org_uuid( $sub ) as $item ) {
+      wc_update_order_item_meta( $item->get_id(), '_org_uuid', $org_uuid );
+    }
+  }
+
+  /**
+   * Get a subscription's membership lines that have no organization set.
+   *
+   * @see Helper::get_membership_category_ids()
+   *
+   * @param  \WC_Subscription  $sub  Subscription to check.
+   *
+   * @return \WC_Order_Item_Product[]  Lines in a Membership Category without `_org_uuid`.
+   */
+  private function get_items_missing_org_uuid( $sub ) {
+    $categories_selected = Helper::get_membership_category_ids();
+    // has_term() with an empty list matches any categorised product.
+    if ( empty( $categories_selected ) ) {
+      return [];
+    }
+
+    return array_filter( $sub->get_items(), function ( $item ) use ( $categories_selected ) {
+      return ! $item->get_meta( '_org_uuid', true )
+        && ( has_term( $categories_selected, 'product_cat', $item->get_product_id() )
+          || has_term( $categories_selected, 'product_cat', $item->get_variation_id() ) );
+    } );
   }
 
   /**
    * Add the org-search metabox to a subscription with a membership item missing its org UUID.
    *
-   * @see Helper::get_membership_category_ids()
+   * @see Utilities::get_items_missing_org_uuid()
    *
    * @param  string    $post_type  Current admin screen post type (unused; required by add_meta_boxes).
    * @param  \WP_Post  $post       Subscription post being edited.
@@ -1037,26 +1080,7 @@ class Utilities {
     if(empty($sub)) {
       return;
     }
-    $categories_selected = Helper::get_membership_category_ids();
-    // has_term() with an empty list matches any categorised product.
-    if ( empty( $categories_selected ) ) {
-      return;
-    }
-    $subscription_products = $sub->get_items();
-    foreach( $subscription_products as $item ) {
-      if(empty($product_id)) {
-        $product_id = $item->get_product_id();
-      }
-      if ( ! has_term( $categories_selected, 'product_cat', $item->get_product_id() )
-          && ! has_term( $categories_selected, 'product_cat', $item->get_variation_id() ) ) {
-        continue;
-      }
-      if( $item->get_meta('_org_uuid' ,true)) {
-        continue;
-      }
-      $org_uuid_missing = true;
-    }
-    if(empty($org_uuid_missing)) {
+    if ( empty( $this->get_items_missing_org_uuid( $sub ) ) ) {
       return;
     }
 
@@ -1078,24 +1102,13 @@ function wicket_sub_org_select_callback( $subscription ) {
       if(empty($sub)) {
         return;
       }
-      $subscription_products = $sub->get_items();
-      foreach( $subscription_products as $item ) {
-        $product_id = $item->get_variation_id();
-        if(empty($product_id)) {
-          $product_id = $item->get_product_id();
-        }
-        if ( ! has_term( 'Membership', 'product_cat', $product_id )) {
-          continue;
-        }
-      }
-      if(!empty($item->get_meta('_org_uuid'))){
+      if ( empty( $this->get_items_missing_org_uuid( $sub ) ) ) {
         return;
       }
       wp_nonce_field('suborg_nonce', 'suborg_nonce_field');
     ?>
     <div class="search-container">
       <input type="hidden" id="suborg-search-id" name="wicket_sub_org_select_uuid" value="<?php echo $org_uuid;?>">
-      <input type="hidden" id="suborg-search-item-id" name="wicket_update_suborg_item_id" value="<?php echo $item->get_id();?>">
       <input type="text" id="suborg-search" name="wicket_sub_org_select_name" class="woocommerce-input" value="<?php echo $org_uuid;?>" placeholder="Organization Search..." />
       <div id="suborg-results" class="woocommerce-results"></div>
     </div>
