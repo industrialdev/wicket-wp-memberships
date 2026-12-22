@@ -9,7 +9,8 @@
   },
   "scripts": {
     "build": "wp-scripts build",
-    "start": "wp-scripts start"
+    "start": "wp-scripts start",
+    "test": "wp-scripts test-unit-js"
   },
   "dependencies": {
     "@wordpress/components": "^27.2.0",
