@@ -3,7 +3,9 @@
 `,Zb`
   ${oo}
 `,$b(A.Disabled)`
-  opacity: 0.5;
+  &.components-disabled {
+    opacity: 0.5;
+  }
 `),Ao=(Zb`
   .select__option {
     cursor: pointer;
