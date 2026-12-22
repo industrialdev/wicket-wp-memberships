@@ -8,6 +8,7 @@ const GeneralSettingsSection = ({
   isLoading,
   loadingLabel,
   onNameChange,
+  children,
 }) => {
   if (isLoading) {
     return (
@@ -28,6 +29,8 @@ const GeneralSettingsSection = ({
           onChange={onNameChange}
           value={name}
         />
+        {/* Extra fields a page adds under the name. */}
+        {children}
       </FlexBlock>
     </Flex>
   );

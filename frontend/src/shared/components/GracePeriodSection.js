@@ -21,6 +21,7 @@ const GracePeriodSection = ({
   onConfigureCallout,
   loadProductOptions,
   showProduct = true,
+  productField = null,
 }) => {
   if (isLoading) {
     return (
@@ -45,7 +46,8 @@ const GracePeriodSection = ({
             value={daysCount}
           />
         </FlexBlock>
-        {showProduct && (
+        {productField ? <FlexBlock>{productField}</FlexBlock> : null}
+        {!productField && showProduct && (
           <FlexBlock>
             <ModalPostSelector
               id="late_fee_product_id"
