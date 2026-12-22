@@ -33,6 +33,7 @@ const MembershipConfigForm = ({
   form,
   setForm,
   onSubmit,
+  fieldErrors = {},
   isSubmitting,
   isEditing,
   isRecordReady,
@@ -109,6 +110,8 @@ const MembershipConfigForm = ({
       <form onSubmit={onSubmit}>
         <GeneralSettingsSection
           disabled={isInteractionLocked}
+          errorId="wicket-notice-error-name"
+          isInvalid={Boolean(fieldErrors.name)}
           isLoading={isLoading}
           loadingLabel={__("Membership Configuration Name", "wicket-memberships")}
           name={form.name}
@@ -209,6 +212,7 @@ const MembershipConfigForm = ({
                 updateCycleData((currentCycle) => setProration(currentCycle, changes))
               }
               proration={getProration(form.cycle_data)}
+              rateError={fieldErrors.proration_rate}
             />
           )}
         </CycleSection>

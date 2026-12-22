@@ -165,20 +165,21 @@ export const buildMembershipConfigPayload = (form) => {
 };
 
 /**
- * Check the form before it is sent.
+ * Check the form before it is sent, and name the field of each error.
  *
  * @param {Object} form The form.
  *
- * @return {string[]} The error messages. Empty when the form is valid.
+ * @return {{field: string, message: string}[]} The errors. Empty when the form is valid.
  */
-export const validateMembershipConfigForm = (form) => {
+export const getMembershipConfigFormErrors = (form) => {
   const errors = [];
   const proration = getProration(form.cycle_data);
 
   if (form.name.length === 0) {
-    errors.push(
-      __("Membership Configuration Name is required", "wicket-memberships"),
-    );
+    errors.push({
+      field: "name",
+      message: __("Membership Configuration Name is required", "wicket-memberships"),
+    });
   }
 
   if (
@@ -186,8 +187,21 @@ export const validateMembershipConfigForm = (form) => {
     proration.enabled === true &&
     proration.rate === ""
   ) {
-    errors.push(__("Proration Rate is required", "wicket-memberships"));
+    errors.push({
+      field: "proration_rate",
+      message: __("Proration Rate is required", "wicket-memberships"),
+    });
   }
 
   return errors;
 };
+
+/**
+ * Check the form before it is sent.
+ *
+ * @param {Object} form The form.
+ *
+ * @return {string[]} The error messages. Empty when the form is valid.
+ */
+export const validateMembershipConfigForm = (form) =>
+  getMembershipConfigFormErrors(form).map((error) => error.message);

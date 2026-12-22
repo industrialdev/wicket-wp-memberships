@@ -1,4 +1,4 @@
-import { __ } from "@wordpress/i18n";
+import { __, sprintf } from "@wordpress/i18n";
 import { Icon, __experimentalHeading as Heading } from "@wordpress/components";
 import WicketButton from "./WicketButton";
 import { FormFlex } from "../styled_elements";
@@ -46,6 +46,11 @@ const CalendarSeasonsTable = ({ seasons, disabled, onEditSeason }) => (
               <td className="column-columnname">{formatDateWithTooltip(season.end_date)}</td>
               <td>
                 <WicketButton
+                  aria-label={sprintf(
+                    /* translators: %s: the season name */
+                    __("Edit season %s", "wicket-memberships"),
+                    season.season_name,
+                  )}
                   disabled={disabled}
                   onClick={() => onEditSeason(index)}
                 >

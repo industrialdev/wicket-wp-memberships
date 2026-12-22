@@ -8,6 +8,8 @@ import {
   TextControl,
 } from "@wordpress/components";
 import { BorderedBox, CustomDisabled, FormFlex } from "../styled_elements";
+import { RequiredLabel } from "./RequiredMark";
+import { clampInteger, requiredFieldProps } from "../formInputs";
 
 const CycleAnniversaryFields = ({
   periodCount,
@@ -24,11 +26,17 @@ const CycleAnniversaryFields = ({
     <FormFlex align="end" direction={["column", "row"]} gap={5}>
       <FlexBlock>
         <TextControl
+          {...requiredFieldProps()}
           __nextHasNoMarginBottom={true}
           disabled={disabled}
-          label={__("Membership Period", "wicket-memberships")}
+          label={
+            <RequiredLabel>
+              {__("Membership Period", "wicket-memberships")}
+            </RequiredLabel>
+          }
           min="1"
-          onChange={onPeriodCountChange}
+          onChange={(value) => onPeriodCountChange(clampInteger(value, 1))}
+          step="1"
           type="number"
           value={periodCount}
         />
@@ -36,6 +44,7 @@ const CycleAnniversaryFields = ({
       <FlexBlock>
         <SelectControl
           __nextHasNoMarginBottom={true}
+          aria-label={__("Membership period unit", "wicket-memberships")}
           disabled={disabled}
           label=""
           onChange={onPeriodTypeChange}

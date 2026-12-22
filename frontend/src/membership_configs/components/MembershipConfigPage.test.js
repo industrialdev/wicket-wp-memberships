@@ -102,8 +102,14 @@ const selectValue = async (select, value) => {
 const byText = (selector, text) =>
   Array.from(container.querySelectorAll(selector)).find((el) => el.textContent.trim() === text);
 
+// The text of a label without its required mark.
+const labelText = (el) => el.textContent.replace(/\*$/, "").trim();
+
+const labelOf = (text) =>
+  Array.from(document.body.querySelectorAll("label")).find((el) => labelText(el) === text);
+
 const byLabel = (text) => {
-  const label = Array.from(document.body.querySelectorAll("label")).find((el) => el.textContent.trim() === text);
+  const label = labelOf(text);
 
   return label ? document.getElementById(label.getAttribute("for")) : null;
 };
@@ -424,5 +430,200 @@ describe("the parts only the membership config page has", () => {
     await render({ postId: "77", tierMdpUuids: "" });
 
     expect(MembershipConfigTiers).not.toHaveBeenCalled();
+  });
+});
+
+describe("front-end helpers", () => {
+  beforeEach(() => {
+    apiFetch.mockImplementation(({ method }) =>
+      method === "POST" ? Promise.resolve({ id: 0 }) : Promise.resolve(post()),
+    );
+  });
+
+  const clickSave = () =>
+    act(async () => {
+      byText("button", "Save Membership Configuration").click();
+    });
+
+  const describedBy = (field) => document.getElementById(field.getAttribute("aria-describedby"));
+
+  describe("required fields", () => {
+    it.each([
+      "Membership Configuration Name",
+      "Renewal Window (Days)",
+      "Grace Period Window (Days)",
+    ])("marks %s with a red asterisk and aria-required", async (label) => {
+      await render({ postId: "77" });
+
+      const mark = labelOf(label).querySelector(".wicket-required-mark");
+
+      expect(byLabel(label).getAttribute("aria-required")).toBe("true");
+      expect(mark).not.toBeNull();
+      expect(mark.getAttribute("aria-hidden")).toBe("true");
+      expect(mark.style.color).toBe("rgb(214, 54, 56)");
+    });
+
+    it("does not mark fields that are optional", async () => {
+      await render({ postId: "77" });
+
+      expect(byLabel("Cycle").getAttribute("aria-required")).toBeNull();
+      expect(labelOf("Cycle").querySelector(".wicket-required-mark")).toBeNull();
+      expect(labelOf("Product").querySelector(".wicket-required-mark")).toBeNull();
+      expect(labelOf("Multi-Tier Renewal").querySelector(".wicket-required-mark")).toBeNull();
+    });
+
+    it("marks the membership period of an anniversary cycle, and labels its unit", async () => {
+      await render({ postId: "77" });
+      await selectValue(byLabel("Cycle"), "anniversary");
+
+      expect(byLabel("Membership Period").getAttribute("aria-required")).toBe("true");
+      expect(labelOf("Membership Period").querySelector(".wicket-required-mark")).not.toBeNull();
+      expect(container.querySelector("select[aria-label='Membership period unit']")).not.toBeNull();
+    });
+
+    it("marks the three callout fields of each dialog as required", async () => {
+      await render({ postId: "77" });
+
+      await act(async () => {
+        byText("button", "Callout Configuration").click();
+      });
+
+      ["Callout Header", "Callout Content", "Button Label"].forEach((label) => {
+        expect(byLabel(label).getAttribute("aria-required")).toBe("true");
+        expect(labelOf(label).querySelector(".wicket-required-mark")).not.toBeNull();
+      });
+    });
+
+    it("marks the proration rate as required once proration is on", async () => {
+      await render({ postId: "77" });
+
+      expect(byLabel("Proration Rate").getAttribute("aria-required")).toBe("true");
+      expect(labelOf("Proration Rate").querySelector(".wicket-required-mark")).not.toBeNull();
+    });
+  });
+
+  describe("input limits", () => {
+    it.each([
+      ["Renewal Window (Days)", "-5", "1"],
+      ["Renewal Window (Days)", "0", "1"],
+      ["Renewal Window (Days)", "45", "45"],
+      ["Renewal Window (Days)", "100000", "100000"],
+      ["Grace Period Window (Days)", "-3", "0"],
+      ["Grace Period Window (Days)", "0", "0"],
+      ["Grace Period Window (Days)", "12", "12"],
+    ])("%s: typing %s gives %s", async (label, typed, expected) => {
+      await render({ postId: "77" });
+
+      await typeInto(byLabel(label), typed);
+
+      expect(byLabel(label).value).toBe(expected);
+    });
+
+    it("keeps the membership period at 1 or more", async () => {
+      await render({ postId: "77" });
+      await selectValue(byLabel("Cycle"), "anniversary");
+
+      await typeInto(byLabel("Membership Period"), "0");
+      expect(byLabel("Membership Period").value).toBe("1");
+
+      await typeInto(byLabel("Membership Period"), "-2");
+      expect(byLabel("Membership Period").value).toBe("1");
+
+      await typeInto(byLabel("Membership Period"), "6");
+      expect(byLabel("Membership Period").value).toBe("6");
+    });
+
+    it("sets the minimum and a step of 1, and no maximum", async () => {
+      await render({ postId: "77" });
+
+      expect(byLabel("Renewal Window (Days)").getAttribute("min")).toBe("1");
+      expect(byLabel("Grace Period Window (Days)").getAttribute("min")).toBe("0");
+      ["Renewal Window (Days)", "Grace Period Window (Days)"].forEach((label) => {
+        expect(byLabel(label).getAttribute("step")).toBe("1");
+        expect(byLabel(label).hasAttribute("max")).toBe(false);
+      });
+    });
+
+    it("sends the limited value, not the typed one", async () => {
+      await render({ postId: "77" });
+
+      await typeInto(byLabel("Renewal Window (Days)"), "-9");
+      await clickSave();
+
+      const request = apiFetch.mock.calls.find(([args]) => args.method === "POST")[0];
+      expect(request.data.renewal_window_data.days_count).toBe("1");
+    });
+  });
+
+  describe("errors", () => {
+    it("points the name field at its error, and clears it once the name is typed", async () => {
+      await render({});
+      expect(byLabel("Membership Configuration Name").getAttribute("aria-invalid")).toBe("false");
+
+      await clickSave();
+      const field = byLabel("Membership Configuration Name");
+
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      expect(describedBy(field).textContent).toContain("Membership Configuration Name is required");
+
+      await typeInto(field, "Named");
+      await clickSave();
+
+      expect(byLabel("Membership Configuration Name").getAttribute("aria-invalid")).toBe("false");
+    });
+
+    it("points the proration rate at its error", async () => {
+      const record = post();
+      record.cycle_data.proration = { enabled: true, rate: "" };
+      apiFetch.mockImplementation(({ method }) => Promise.resolve(method === "POST" ? { id: 0 } : record));
+      await render({ postId: "77" });
+
+      await clickSave();
+      const field = byLabel("Proration Rate");
+
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      expect(describedBy(field).textContent).toContain("Proration Rate is required");
+    });
+
+    it("points each season field at its error in the season dialog", async () => {
+      await render({ postId: "77" });
+
+      await act(async () => {
+        byText("button", "Add Season").click();
+      });
+      await act(async () => {
+        Array.from(document.body.querySelectorAll("button")).find((el) => el.textContent.trim() === "Add Season" && el.type === "submit").click();
+      });
+
+      const name = byLabel("Season Name");
+      const start = document.getElementById("season-start-date");
+      const end = document.getElementById("season-end-date");
+
+      [[name, "Season Name is required"], [start, "Season Start Date is required"], [end, "Season End Date is required"]].forEach(([field, message]) => {
+        expect(field.getAttribute("aria-invalid")).toBe("true");
+        expect(field.getAttribute("aria-required")).toBe("true");
+        expect(describedBy(field).textContent).toContain(message);
+      });
+    });
+  });
+
+  describe("labels", () => {
+    it("names the edit button of each season", async () => {
+      await render({ postId: "77" });
+
+      const buttons = Array.from(container.querySelectorAll("tbody tr button"));
+
+      expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(["Edit season Spring", "Edit season Summer"]);
+    });
+
+    it("labels the date pickers of the season dialog", async () => {
+      await render({ postId: "77" });
+      await act(async () => {
+        container.querySelector("tbody tr button").click();
+      });
+
+      expect(byLabel("Start Date")).toBe(document.getElementById("season-start-date"));
+      expect(byLabel("End Date")).toBe(document.getElementById("season-end-date"));
+    });
   });
 });

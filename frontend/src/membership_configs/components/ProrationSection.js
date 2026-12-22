@@ -1,6 +1,8 @@
 import { __ } from "@wordpress/i18n";
 import { CheckboxControl, FlexBlock, SelectControl } from "@wordpress/components";
 import { BorderedBox, CustomDisabled, FormFlex } from "../../shared/styled_elements";
+import { RequiredLabel } from "../../shared/components/RequiredMark";
+import { requiredFieldProps } from "../../shared/formInputs";
 
 /**
  * The proration settings of a calendar membership config.
@@ -9,8 +11,14 @@ import { BorderedBox, CustomDisabled, FormFlex } from "../../shared/styled_eleme
  * @param {Object}   props.proration { enabled, rate }.
  * @param {boolean}  props.disabled  Whether the fields are locked.
  * @param {Function} props.onChange  Called with the proration keys that changed.
+ * @param {string}   props.rateError The error of the rate field, or an empty value when it has none.
  */
-const ProrationSection = ({ proration, disabled, onChange }) => (
+const ProrationSection = ({
+  proration,
+  disabled,
+  onChange,
+  rateError = "",
+}) => (
   <BorderedBox>
     {/* Stacked, not side by side: the checkbox help text would squeeze the select. */}
     <CheckboxControl
@@ -28,12 +36,27 @@ const ProrationSection = ({ proration, disabled, onChange }) => (
       <FlexBlock>
         <CustomDisabled isDisabled={disabled || proration.enabled !== true}>
           <SelectControl
-            label={__("Proration Rate", "wicket-memberships")}
+            {...(proration.enabled === true
+              ? requiredFieldProps({ invalid: Boolean(rateError) })
+              : {})}
+            label={
+              proration.enabled === true ? (
+                <RequiredLabel>{__("Proration Rate", "wicket-memberships")}</RequiredLabel>
+              ) : (
+                __("Proration Rate", "wicket-memberships")
+              )
+            }
             value={proration.rate}
-            help={__(
-              "Daily charges for the exact days left (pay for what you use). Weekly, Monthly, Quarterly, and Semi-Annually charge the full period the member joins in. Annually charges full price.",
-              "wicket-memberships",
-            )}
+            help={
+              <>
+                {/* The select points its description at its help text, so the error rides in the help for screen readers. */}
+                {rateError ? <span className="screen-reader-text">{rateError} </span> : null}
+                {__(
+                  "Daily charges for the exact days left (pay for what you use). Weekly, Monthly, Quarterly, and Semi-Annually charge the full period the member joins in. Annually charges full price.",
+                  "wicket-memberships",
+                )}
+              </>
+            }
             __nextHasNoMarginBottom={true}
             onChange={(value) => onChange({ rate: value })}
             options={[

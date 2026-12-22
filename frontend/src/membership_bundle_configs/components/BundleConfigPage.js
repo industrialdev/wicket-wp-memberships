@@ -61,9 +61,11 @@ const BundleConfigPageContent = ({
     const errors = [];
 
     if (!form.name) {
-      errors.push(
-        __("Bundle Configuration Name is required", "wicket-memberships"),
-      );
+      errors.push({
+        id: "error-name",
+        field: "name",
+        message: __("Bundle Configuration Name is required", "wicket-memberships"),
+      });
     }
 
     setSubmitErrors(errors);
@@ -98,7 +100,12 @@ const BundleConfigPageContent = ({
 
       setSubmitting(false);
     } catch (error) {
-      setSubmitErrors(normalizeApiErrors(error));
+      setSubmitErrors(
+        normalizeApiErrors(error).map((message, index) => ({
+          id: `submit-error-${index}`,
+          message,
+        })),
+      );
       setSubmitting(false);
     }
   };
@@ -142,10 +149,10 @@ const BundleConfigPageContent = ({
           },
         ]
       : []),
-    ...submitErrors.map((message, index) => ({
-      id: `submit-error-${index}`,
+    ...submitErrors.map((error) => ({
+      id: error.id,
       status: "warning",
-      message,
+      message: error.message,
     })),
   ];
 
@@ -156,6 +163,11 @@ const BundleConfigPageContent = ({
       <BundleConfigForm
         form={form}
         bundleConfigListUrl={bundleConfigListUrl}
+        fieldErrors={Object.fromEntries(
+          submitErrors
+            .filter((error) => error.field)
+            .map((error) => [error.field, error.message]),
+        )}
         isEditing={isEditing}
         isRecordReady={isRecordReady}
         isSubmitting={isSubmitting}

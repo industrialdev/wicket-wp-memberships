@@ -13,7 +13,7 @@ import { useMembershipConfigBootstrap } from "../hooks/useMembershipConfigBootst
 import {
   buildMembershipConfigPayload,
   createDefaultForm,
-  validateMembershipConfigForm,
+  getMembershipConfigFormErrors,
 } from "../utils/formUtils";
 import MembershipConfigForm from "./MembershipConfigForm";
 
@@ -63,7 +63,11 @@ const MembershipConfigPageContent = ({
   const handleSubmit = async (event) => {
     event.preventDefault();
 
-    const validationErrors = validateMembershipConfigForm(form);
+    const validationErrors = getMembershipConfigFormErrors(form).map((error) => ({
+      id: `error-${error.field}`,
+      field: error.field,
+      message: error.message,
+    }));
     setSubmitErrors(validationErrors);
 
     if (validationErrors.length > 0) {
@@ -89,7 +93,12 @@ const MembershipConfigPageContent = ({
 
       setSubmitting(false);
     } catch (error) {
-      setSubmitErrors(normalizeApiErrors(error));
+      setSubmitErrors(
+        normalizeApiErrors(error).map((message, index) => ({
+          id: `submit-error-${index}`,
+          message,
+        })),
+      );
       setSubmitting(false);
     }
   };
@@ -133,10 +142,10 @@ const MembershipConfigPageContent = ({
           },
         ]
       : []),
-    ...submitErrors.map((message, index) => ({
-      id: `submit-error-${index}`,
+    ...submitErrors.map((error) => ({
+      id: error.id,
       status: "warning",
-      message,
+      message: error.message,
     })),
   ];
 
@@ -146,6 +155,11 @@ const MembershipConfigPageContent = ({
       <MembershipConfigForm
         form={form}
         isEditing={isEditing}
+        fieldErrors={Object.fromEntries(
+          submitErrors
+            .filter((error) => error.field)
+            .map((error) => [error.field, error.message]),
+        )}
         isRecordReady={isRecordReady}
         isSubmitting={isSubmitting}
         languageCodes={languageCodesArray}

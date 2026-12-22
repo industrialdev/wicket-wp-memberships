@@ -7,9 +7,12 @@ const GeneralSettingsSection = ({
   isEditing,
   isRecordReady,
   isDisabled,
+  isInvalid = false,
 }) => (
   <SharedGeneralSettingsSection
     disabled={isDisabled}
+    errorId="wicket-notice-error-name"
+    isInvalid={isInvalid}
     isLoading={isEditing && !isRecordReady}
     loadingLabel={__("Bundle Configuration Name", "wicket-memberships")}
     name={form.name}

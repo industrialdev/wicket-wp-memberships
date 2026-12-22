@@ -1,3 +1,4 @@
+import RequiredMark from "./RequiredMark";
 import { useState, useCallback, useMemo } from "@wordpress/element";
 import { __ } from "@wordpress/i18n";
 import { Notice, Spinner } from "@wordpress/components";
@@ -325,6 +326,7 @@ const ModalPostSelector = ({
   idLabel = __("ID", "wicket-memberships"),
   columns = DEFAULT_COLUMNS,
   emptyMessage = __("No options available.", "wicket-memberships"),
+  required = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [options, setOptions] = useState([]);
@@ -552,7 +554,12 @@ const ModalPostSelector = ({
 
   return (
     <>
-      {label && <LabelWpStyled htmlFor={id}>{label}</LabelWpStyled>}
+      {label && (
+        <LabelWpStyled htmlFor={id}>
+          {label}
+          {required && <RequiredMark />}
+        </LabelWpStyled>
+      )}
 
       <TriggerButton
         id={id}

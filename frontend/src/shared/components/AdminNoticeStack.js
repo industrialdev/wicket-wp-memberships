@@ -16,7 +16,7 @@ const AdminNoticeStack = ({ notices = [] }) => {
           key={notice.id}
           status={notice.status || "warning"}
         >
-          <div>{notice.message}</div>
+          <div id={`wicket-notice-${notice.id}`}>{notice.message}</div>
           {notice.action ? (
             <div>
               <WicketButton onClick={notice.action.onClick} variant="link">

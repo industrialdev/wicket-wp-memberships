@@ -23,6 +23,8 @@ import {
   ReactDatePickerStyledWrap,
 } from "../styled_elements";
 import WicketModal from "./WicketModal";
+import RequiredMark, { RequiredLabel } from "./RequiredMark";
+import { requiredFieldProps } from "../formInputs";
 
 const createEmptySeason = () => ({
   season_name: "",
@@ -153,14 +155,20 @@ const SeasonConfigModal = ({
             <ErrorsRow>
               {Object.keys(errors).map((key) => (
                 <Notice isDismissible={false} key={key} status="warning">
-                  {errors[key]}
+                  <span id={`season-error-${key}`}>{errors[key]}</span>
                 </Notice>
               ))}
             </ErrorsRow>
           ) : null}
 
           <TextControl
-            label={__("Season Name", "wicket-memberships")}
+            {...requiredFieldProps({
+              invalid: Boolean(errors.seasonName),
+              errorId: "season-error-seasonName",
+            })}
+            label={
+              <RequiredLabel>{__("Season Name", "wicket-memberships")}</RequiredLabel>
+            }
             onChange={(value) =>
               setTempSeason((currentSeason) => ({
                 ...currentSeason,
@@ -188,8 +196,15 @@ const SeasonConfigModal = ({
           <Flex align="start" gap={4}>
             <FlexBlock>
               <ReactDatePickerStyledWrap>
-                <LabelWpStyled>{__("Start Date", "wicket-memberships")}</LabelWpStyled>
+                <LabelWpStyled htmlFor="season-start-date">
+                  {__("Start Date", "wicket-memberships")}
+                  <RequiredMark />
+                </LabelWpStyled>
                 <DatePicker
+                  ariaDescribedBy={errors.seasonStartDate ? "season-error-seasonStartDate" : undefined}
+                  ariaInvalid={errors.seasonStartDate ? "true" : "false"}
+                  ariaRequired="true"
+                  id="season-start-date"
                   dateFormat={DEFAULT_DATE_FORMAT}
                   dropdownMode="select"
                   popperContainer={PopperPortal}
@@ -208,8 +223,15 @@ const SeasonConfigModal = ({
 
             <FlexBlock>
               <ReactDatePickerStyledWrap>
-                <LabelWpStyled>{__("End Date", "wicket-memberships")}</LabelWpStyled>
+                <LabelWpStyled htmlFor="season-end-date">
+                  {__("End Date", "wicket-memberships")}
+                  <RequiredMark />
+                </LabelWpStyled>
                 <DatePicker
+                  ariaDescribedBy={errors.seasonEndDate ? "season-error-seasonEndDate" : undefined}
+                  ariaInvalid={errors.seasonEndDate ? "true" : "false"}
+                  ariaRequired="true"
+                  id="season-end-date"
                   dateFormat={DEFAULT_DATE_FORMAT}
                   dropdownMode="select"
                   popperContainer={PopperPortal}

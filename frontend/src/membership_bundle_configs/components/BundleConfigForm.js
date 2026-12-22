@@ -21,6 +21,7 @@ const BundleConfigForm = ({
   form,
   setForm,
   onSubmit,
+  fieldErrors = {},
   isSubmitting,
   bundleConfigListUrl,
   postId,
@@ -109,6 +110,7 @@ const BundleConfigForm = ({
         <GeneralSettingsSection
           form={form}
           isDisabled={isInteractionLocked}
+          isInvalid={Boolean(fieldErrors.name)}
           isEditing={isEditing}
           isRecordReady={isRecordReady}
           onChange={setForm}
