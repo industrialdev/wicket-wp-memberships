@@ -7,9 +7,8 @@ use Wicket_Memberships\Utilities;
 /**
  * Validates and sanitizes the cycle_data of a membership config or a bundle config.
  *
- * Both REST registrations in Membership_Post_Types call this class. Two rules differ by path:
- * proration is checked only for the individual config, and the bundle config stops at the first
- * error when the value is not an array.
+ * Both REST registrations in Membership_Post_Types call this class. One rule differs by path:
+ * proration is checked only for the individual config.
  *
  * @see atlas://plans/feature-membership-config-recurring-seasons.md
  */
@@ -21,19 +20,12 @@ class Cycle_Data_Validator {
   private $check_proration;
 
   /**
-   * @var bool
-   */
-  private $stop_on_non_array;
-
-  /**
    * Set up the validator for one config path.
    *
-   * @param bool $proration         True to check the proration block (individual config).
-   * @param bool $stop_on_non_array True to return at once when the value is not an array (bundle config).
+   * @param bool $proration  True to check the proration block (individual config).
    */
-  public function __construct( $proration = false, $stop_on_non_array = false ) {
-    $this->check_proration   = (bool) $proration;
-    $this->stop_on_non_array = (bool) $stop_on_non_array;
+  public function __construct( $proration = false ) {
+    $this->check_proration = (bool) $proration;
   }
 
   /**
@@ -64,9 +56,7 @@ class Cycle_Data_Validator {
     if ( ! is_array( $value ) ) {
       $errors->add( 'rest_invalid_param', __( 'The cycle data must be an object.', 'wicket-memberships' ), array( 'status' => 400 ) );
 
-      if ( $this->stop_on_non_array ) {
-        return $errors;
-      }
+      return $errors;
     }
 
     if ( ! in_array( $value['cycle_type'], [ 'calendar', 'anniversary' ] ) ) {

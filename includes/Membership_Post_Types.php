@@ -487,7 +487,7 @@ class Membership_Post_Types {
     // Cycle Data
     $field = 'cycle_data';
 
-    $cycle_data_validator = new Cycle_Data_Validator( proration: true, stop_on_non_array: false );
+    $cycle_data_validator = new Cycle_Data_Validator( proration: true );
 
     register_rest_field(
       $this->membership_config_cpt_slug,
@@ -1254,7 +1254,7 @@ class Membership_Post_Types {
     // Cycle Data
     $field = 'cycle_data';
 
-    $cycle_data_validator = new Cycle_Data_Validator( proration: false, stop_on_non_array: true );
+    $cycle_data_validator = new Cycle_Data_Validator( proration: false );
 
     register_rest_field(
       $this->membership_bundle_config_cpt_slug,
