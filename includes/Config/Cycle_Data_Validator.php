@@ -162,7 +162,19 @@ class Cycle_Data_Validator {
         $errors->add( 'rest_invalid_param_calendar_end_date', __( 'The calendar end date must not be empty.', 'wicket-memberships' ), array( 'status' => 400 ) );
       }
 
-      if ( strtotime( $item['start_date'] ) > strtotime( $item['end_date'] ) ) {
+      // A date that no parser reads gets its own error, and skips the order check.
+      $unreadable_start = ! empty( $item['start_date'] ) && false === strtotime( $item['start_date'] );
+      $unreadable_end   = ! empty( $item['end_date'] ) && false === strtotime( $item['end_date'] );
+
+      if ( $unreadable_start ) {
+        $errors->add( 'rest_invalid_param_calendar_start_date', __( 'The calendar start date must be a valid date.', 'wicket-memberships' ), array( 'status' => 400 ) );
+      }
+
+      if ( $unreadable_end ) {
+        $errors->add( 'rest_invalid_param_calendar_end_date', __( 'The calendar end date must be a valid date.', 'wicket-memberships' ), array( 'status' => 400 ) );
+      }
+
+      if ( ! $unreadable_start && ! $unreadable_end && strtotime( $item['start_date'] ) > strtotime( $item['end_date'] ) ) {
         $errors->add( 'rest_invalid_param_calendar_dates', __( 'The season start date must be before the end date.', 'wicket-memberships' ), array( 'status' => 400 ) );
       }
     }
