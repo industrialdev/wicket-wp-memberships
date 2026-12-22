@@ -323,6 +323,7 @@ class Membership_Post_Types {
 
               if ( ! is_array( $value ) ) {
                 $errors->add( 'rest_invalid_param', __( 'The renewal window data must be an object.', 'wicket-memberships' ), array( 'status' => 400 ) );
+                return $errors;
               }
 
               if ( intval( $value['days_count'] ) < 1 ) {

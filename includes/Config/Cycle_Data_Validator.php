@@ -117,8 +117,11 @@ class Cycle_Data_Validator {
    * @return void
    */
   private function validate_calendar( $value, $errors ) {
-    if ( ! is_array( $value['calendar_items'] ) ) {
+    if ( ! is_array( $value['calendar_items'] ?? null ) ) {
       $errors->add( 'rest_invalid_param_calendar_items', __( 'The calendar items must be an array.', 'wicket-memberships' ), array( 'status' => 400 ) );
+
+      // There is no season list to check.
+      return;
     }
 
     // Normalize dates for validation so legacy/partial season data
@@ -153,8 +156,8 @@ class Cycle_Data_Validator {
       }
 
       // A date that no parser reads gets its own error, and skips the order check.
-      $unreadable_start = ! empty( $item['start_date'] ) && false === strtotime( $item['start_date'] );
-      $unreadable_end   = ! empty( $item['end_date'] ) && false === strtotime( $item['end_date'] );
+      $unreadable_start = $this->is_unreadable_date( $item, 'start_date' );
+      $unreadable_end   = $this->is_unreadable_date( $item, 'end_date' );
 
       if ( $unreadable_start ) {
         $errors->add( 'rest_invalid_param_calendar_start_date', __( 'The calendar start date must be a valid date.', 'wicket-memberships' ), array( 'status' => 400 ) );
@@ -166,6 +169,13 @@ class Cycle_Data_Validator {
 
       if ( ! $unreadable_start && ! $unreadable_end && strtotime( $item['start_date'] ) > strtotime( $item['end_date'] ) ) {
         $errors->add( 'rest_invalid_param_calendar_dates', __( 'The season start date must be before the end date.', 'wicket-memberships' ), array( 'status' => 400 ) );
+      }
+    }
+
+    // A date that no parser reads has its own error. The gaps and overlaps cannot be judged until it is fixed.
+    foreach ( $value['calendar_items'] as $item ) {
+      if ( $this->has_unreadable_date( $item ) ) {
+        return;
       }
     }
 
@@ -247,6 +257,29 @@ class Cycle_Data_Validator {
         $errors->add( 'rest_invalid_param_proration_rate', __( 'The proration rate must be daily, weekly, monthly, quarterly, semi-annually, or annually.', 'wicket-memberships' ), array( 'status' => 400 ) );
       }
     }
+  }
+
+  /**
+   * Check whether a season has a date that is set but that no date parser reads.
+   *
+   * @param mixed $item  A season item.
+   *
+   * @return bool
+   */
+  private function has_unreadable_date( $item ) {
+    return $this->is_unreadable_date( $item, 'start_date' ) || $this->is_unreadable_date( $item, 'end_date' );
+  }
+
+  /**
+   * Check whether one date of a season is set but that no date parser reads it. An empty date is not unreadable.
+   *
+   * @param mixed  $item   A season item.
+   * @param string $field  'start_date' or 'end_date'.
+   *
+   * @return bool
+   */
+  private function is_unreadable_date( $item, $field ) {
+    return is_array( $item ) && ! empty( $item[ $field ] ) && false === strtotime( $item[ $field ] );
   }
 
   /**
