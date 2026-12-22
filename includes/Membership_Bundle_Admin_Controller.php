@@ -739,6 +739,7 @@ class Membership_Bundle_Admin_Controller {
             'status'         => $o->get_status(),
             'link'           => admin_url( 'post.php?post=' . $o->get_id() . '&action=edit' ),
             'total'          => $o->get_total(),
+            'currency'       => $o->get_currency(),
             'date_created'   => $o->get_date_created() ? $o->get_date_created()->format( 'c' ) : null,
             'date_completed' => $o->get_date_completed() ? $o->get_date_completed()->format( 'c' ) : null,
           ];
@@ -1133,7 +1134,112 @@ class Membership_Bundle_Admin_Controller {
     }
     unset( $tier_row );
 
-    return $tiers;
+    // Both callers are member-scoped portal routes, so products a site hides
+    // from the portal come out here: the product dropdown and the per-person
+    // eligibility counts then agree on what can be added.
+    foreach ( $tiers as $index => $tier_row ) {
+      if ( empty( $tier_row['products'] ) ) {
+        continue;
+      }
+
+      $visible_products = array_values( array_filter(
+        $tier_row['products'],
+        fn( $product ) => self::is_product_visible_in_bundle_portal(
+          (int) $product['product_id'],
+          $product['variation_id'],
+          $bundle_post_id,
+          (int) $tier_row['id']
+        )
+      ) );
+
+      // A tier left with no product a member may choose cannot be added
+      // from the portal, so it is dropped rather than shown with an empty
+      // product list.
+      if ( empty( $visible_products ) ) {
+        unset( $tiers[ $index ] );
+        continue;
+      }
+
+      $tiers[ $index ]['products'] = $visible_products;
+    }
+
+    return array_values( $tiers );
+  }
+
+  /**
+   * Whether a tier product may be offered in the member-facing bundle portal.
+   *
+   * Staff bundle screens always see every tier product; this only narrows
+   * what a bundle owner can pick in the account-centre Add Member modal.
+   *
+   * @see wicket_mship_bundle_portal_product_visible
+   * @see atlas://packages/wicket-wp-memberships.md
+   *
+   * @param int      $product_id     WC parent product ID from the tier's product data.
+   * @param int|null $variation_id   WC variation ID from the tier's product data, null for simple products.
+   * @param int      $bundle_post_id Membership bundle the member is being added to.
+   * @param int      $tier_post_id   Individual membership tier the product belongs to.
+   *
+   * @return bool True when the product may be listed and submitted from the portal.
+   */
+  public static function is_product_visible_in_bundle_portal( int $product_id, ?int $variation_id, int $bundle_post_id, int $tier_post_id ): bool {
+    /**
+     * Filters whether a tier product is offered in the member-facing bundle portal.
+     *
+     * Return false to hide the product from the Add Member modal's product
+     * list and to reject it on POST /bundle/{id}/add_member/mine. Staff
+     * bundle screens are not affected.
+     *
+     * @param bool     $visible      Default true.
+     * @param int      $product_id   WC parent product ID.
+     * @param int|null $variation_id WC variation ID, null for simple products.
+     * @param array    $args         { bundle_post_id: int, tier_post_id: int }.
+     */
+    return (bool) apply_filters(
+      'wicket_mship_bundle_portal_product_visible',
+      true,
+      $product_id,
+      $variation_id,
+      [
+        'bundle_post_id' => $bundle_post_id,
+        'tier_post_id'   => $tier_post_id,
+      ]
+    );
+  }
+
+  /**
+   * Whether a portal Add Member request may use the product it sent.
+   *
+   * When the request names no product, core picks one itself: the tier's
+   * only product, or the stored product of the standalone membership being
+   * replaced. Either could be a hidden product, so a product-less request is
+   * allowed only when the tier hides none of its products.
+   *
+   * @see self::is_product_visible_in_bundle_portal()
+   *
+   * @param int      $bundle_post_id Membership bundle the member is being added to.
+   * @param int      $tier_post_id   Individual membership tier being added.
+   * @param int      $product_id     WC parent product ID from the request, 0 when omitted.
+   * @param int|null $variation_id   WC variation ID from the request, null when omitted.
+   *
+   * @return bool True when the add may go ahead with this product choice.
+   */
+  public static function is_portal_add_product_allowed( int $bundle_post_id, int $tier_post_id, int $product_id, ?int $variation_id ): bool {
+    if ( $product_id > 0 ) {
+      return self::is_product_visible_in_bundle_portal( $product_id, $variation_id, $bundle_post_id, $tier_post_id );
+    }
+
+    $tier          = new Membership_Tier( $tier_post_id );
+    $products_data = $tier->get_products_data();
+
+    foreach ( is_array( $products_data ) ? $products_data : [] as $product_entry ) {
+      $entry_variation_id = ! empty( $product_entry['variation_id'] ) ? (int) $product_entry['variation_id'] : null;
+      if ( ! self::is_product_visible_in_bundle_portal( (int) ( $product_entry['product_id'] ?? 0 ), $entry_variation_id, $bundle_post_id, $tier_post_id ) ) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   /**

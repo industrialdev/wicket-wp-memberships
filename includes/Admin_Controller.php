@@ -43,6 +43,30 @@ class Admin_Controller {
   }
 
   /**
+   * Get the ISO 4217 currency code the admin UI uses to format prices.
+   *
+   * This is the WooCommerce store currency. It applies to amounts that have no
+   * order of their own, such as product prices. Order totals use the order's
+   * own currency instead. The filter lets a site override the value. A filtered
+   * value that is not a three-letter code is ignored.
+   *
+   * @return string Currency code, for example "CAD". Empty when none is known.
+   */
+  public static function get_display_currency(): string {
+    $currency = function_exists( 'get_woocommerce_currency' ) ? get_woocommerce_currency() : '';
+
+    /**
+     * Filters the currency code passed to the membership admin UI.
+     *
+     * @param string $currency ISO 4217 currency code.
+     */
+    $filtered = strtoupper( trim( (string) apply_filters( 'wicket/memberships/display_currency', $currency ) ) );
+
+    // Intl.NumberFormat throws on a malformed code, so a bad filter value must not reach the page.
+    return 1 === preg_match( '/^[A-Z]{3}$/', $filtered ) ? $filtered : strtoupper( (string) $currency );
+  }
+
+  /**
    * Add admin footer script
    */
   public function admin_footer_scripts() {
@@ -53,6 +77,7 @@ class Admin_Controller {
         'WICKET_MSHIP_MULTI_TIER_RENEWALS'  => $_ENV['WICKET_MSHIP_MULTI_TIER_RENEWALS'] ?? '',
         'adminUrl'                          => esc_url( admin_url() ),
         'WICKET_MSHIP_MDP_TIMEZONE'         => Utilities::get_mdp_timezone()->getName(),
+        'currency'                          => self::get_display_currency(),
       ] ); ?>;
     </script>
     <?php
@@ -647,6 +672,7 @@ class Admin_Controller {
           $membership_item['order']['id'] = $membership_item['data']['membership_parent_order_id'];
           $membership_item['order']['link'] = admin_url( '/post.php?action=edit&post=' . $membership_item['data']['membership_parent_order_id'] );
           $membership_item['order']['total'] = $order->get_total();
+          $membership_item['order']['currency'] = $order->get_currency();
           $membership_item['order']['status'] = $order->get_status();
           $membership_item['order']['date_created'] =  $order->get_date_created()->format('Y-m-d');
           if(!empty( $order->get_date_completed() )) {
