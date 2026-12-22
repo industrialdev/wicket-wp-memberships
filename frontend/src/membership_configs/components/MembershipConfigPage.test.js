@@ -16,13 +16,14 @@ jest.mock("@wordpress/api-fetch", () => jest.fn());
 jest.mock("../../shared/services/api", () => ({
   fetchWcProducts: jest.fn(),
 }));
-jest.mock("../tiers", () => () => null);
+jest.mock("../tiers", () => jest.fn(() => null));
 
 const React = require("react");
 const { act } = require("react");
 const { createRoot } = require("react-dom/client");
 const apiFetch = require("@wordpress/api-fetch");
 const { fetchWcProducts } = require("../../shared/services/api");
+const MembershipConfigTiers = require("../tiers");
 const MembershipConfigPage = require("./MembershipConfigPage").default;
 
 const locales = (prefix) => ({
@@ -90,6 +91,14 @@ const typeInto = async (input, value) => {
   });
 };
 
+const selectValue = async (select, value) => {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set;
+  await act(async () => {
+    setter.call(select, value);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+};
+
 const byText = (selector, text) =>
   Array.from(container.querySelectorAll(selector)).find((el) => el.textContent.trim() === text);
 
@@ -100,6 +109,7 @@ const byLabel = (text) => {
 };
 
 beforeEach(() => {
+  MembershipConfigTiers.mockClear();
   apiFetch.mockReset();
   fetchWcProducts.mockReset();
   fetchWcProducts.mockResolvedValue([{ id: 99, name: "Grace Product" }]);
@@ -325,5 +335,94 @@ describe("an existing membership config", () => {
 
     expect(container.textContent).toContain("The renewal window days count must be greater than 0");
     expect(container.textContent).toContain("The renewal window callout data must not be empty");
+  });
+});
+
+describe("the parts only the membership config page has", () => {
+  beforeEach(() => {
+    apiFetch.mockImplementation(({ method }) =>
+      method === "POST" ? Promise.resolve({ id: 0 }) : Promise.resolve(post()),
+    );
+  });
+
+  const savedRequest = () => apiFetch.mock.calls.find(([args]) => args.method === "POST")[0];
+
+  it("toggles Multi-Tier Renewal and sends the new value", async () => {
+    await render({ postId: "77" });
+
+    const checkbox = byLabel("Multi-Tier Renewal");
+    expect(checkbox.checked).toBe(true);
+    await act(async () => {
+      checkbox.click();
+    });
+    await act(async () => {
+      byText("button", "Save Membership Configuration").click();
+    });
+
+    expect(savedRequest().data.multi_tier_renewal).toBe(false);
+  });
+
+  it("turns proration on with a rate and sends both", async () => {
+    const record = post();
+    record.cycle_data.proration = { enabled: false, rate: "" };
+    apiFetch.mockImplementation(({ method }) =>
+      method === "POST" ? Promise.resolve({ id: 0 }) : Promise.resolve(record),
+    );
+    await render({ postId: "77" });
+
+    await act(async () => {
+      byLabel("Enable Proration").click();
+    });
+    await selectValue(byLabel("Proration Rate"), "weekly");
+    await act(async () => {
+      byText("button", "Save Membership Configuration").click();
+    });
+
+    expect(savedRequest().data.cycle_data.proration).toEqual({ enabled: true, rate: "weekly" });
+  });
+
+  it("asks for a rate when proration is on and none is chosen", async () => {
+    const record = post();
+    record.cycle_data.proration = { enabled: false, rate: "" };
+    apiFetch.mockImplementation(({ method }) => Promise.resolve(method === "POST" ? { id: 0 } : record));
+    await render({ postId: "77" });
+
+    await act(async () => {
+      byLabel("Enable Proration").click();
+    });
+    await act(async () => {
+      byText("button", "Save Membership Configuration").click();
+    });
+
+    expect(apiFetch.mock.calls.some(([args]) => args.method === "POST")).toBe(false);
+    expect(container.textContent).toContain("Proration Rate is required");
+  });
+
+  it("hides proration on an anniversary cycle", async () => {
+    await render({ postId: "77" });
+    expect(container.textContent).toContain("Enable Proration");
+
+    await selectValue(byLabel("Cycle"), "anniversary");
+
+    expect(container.textContent).not.toContain("Enable Proration");
+  });
+
+  it("shows the connected tiers of a saved config", async () => {
+    await render({ postId: "77", tierMdpUuids: "uuid-1,uuid-2", tierListUrl: "http://localhost/tiers" });
+
+    expect(MembershipConfigTiers).toHaveBeenCalled();
+    const props = MembershipConfigTiers.mock.calls[MembershipConfigTiers.mock.calls.length - 1][0];
+    expect(props).toEqual({
+      configPostId: "77",
+      tierCptSlug: "wicket_mship_tier",
+      tierMdpUuids: "uuid-1,uuid-2",
+      tierListUrl: "http://localhost/tiers",
+    });
+  });
+
+  it("does not show the connected tiers when no tier uses the config", async () => {
+    await render({ postId: "77", tierMdpUuids: "" });
+
+    expect(MembershipConfigTiers).not.toHaveBeenCalled();
   });
 });
