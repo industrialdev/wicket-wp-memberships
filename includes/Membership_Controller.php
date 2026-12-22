@@ -2117,6 +2117,18 @@ function get_item_data ( $other_data, $cart_item ) {
     }
     if($membership['membership_type'] == 'individual') {
       $membership_wicket_uuid = $this->check_mdp_membership_record_exists( $membership );
+      // Fail closed on an MDP API error: an unreadable lookup must not read as
+      // "no record exists" (duplicate record) and the assign below must not
+      // run either. Returning '' mirrors the bundle error path: the local
+      // record lands unlinked via the mdp_error branch and can be repaired later.
+      if ( is_wp_error( $membership_wicket_uuid ) ) {
+        Utilities::wc_log_mship_error([
+          'MDP membership lookup failed; skipping the MDP record create.',
+          ['person_uuid' => $membership['person_uuid'] ?? '', 'error' => $membership_wicket_uuid->get_error_message()],
+        ]);
+        $this->error_message = $membership_wicket_uuid->get_error_message();
+        return '';
+      }
     }
 
     if( empty( $membership_wicket_uuid ) ) {
@@ -2466,7 +2478,10 @@ function get_item_data ( $other_data, $cart_item ) {
   }
 
   /**
-   * Check if MDP Membership Record already exists
+   * Look up whether an equivalent membership record already exists in the MDP.
+   *
+   * @param array $membership Membership array carrying person, tier and date keys.
+   * @return string|WP_Error Existing person_memberships UUID, empty string when none, or WP_Error when the lookup failed.
    */
   private function check_mdp_membership_record_exists( $membership ) {
     $membership_wicket_uuid = wicket_get_person_membership_exists(
@@ -2879,45 +2894,60 @@ function get_item_data ( $other_data, $cart_item ) {
   }
 
   /**
-   * Check if the WP Membership Record already exists
+   * Check if the WP membership record already exists for this member, tier and period.
+   *
+   * Renewal creates match across parent orders so a re-processed renewal
+   * re-parents the existing post; non-renewal creates stay order-scoped.
+   *
+   * @param array $membership Membership array carrying user, tier and date keys.
+   * @return int|false Existing membership post ID, or false when none matches.
    */
   private function check_local_membership_record_exists( $membership ) {
+    $meta_query = array(
+      array(
+        'key'     => 'user_id',
+        'value'   => $membership['user_id'],
+        'compare' => '='
+      ),
+      array(
+        'key'     => 'membership_starts_at',
+        'value'   => $membership['membership_starts_at'],
+        'compare' => '='
+      ),
+      array(
+        'key'     => 'membership_ends_at',
+        'value'   => $membership['membership_ends_at'],
+        'compare' => '='
+      ),
+      array(
+        'key'     => 'membership_tier_uuid',
+        'value'   => $membership['membership_tier_uuid'],
+        'compare' => '='
+      ),
+      array(
+        'key'     => 'membership_status',
+        'value'   => [ Wicket_Memberships::STATUS_CANCELLED, Wicket_Memberships::STATUS_EXPIRED ],
+        'compare' => 'NOT IN',
+      ),
+    );
+    // A re-processed renewal (a re-uploaded Lockbox file) is a second renewal
+    // of a period the MDP already holds one record for, so its local record
+    // must match across parent orders and re-parent the existing post.
+    // Non-renewal creates keep the order-scoped match: a person merge lands
+    // two same-period records on one member on purpose, and collapsing those
+    // would diverge the local mirror from the MDP.
+    if ( ! $this->processing_renewal ) {
+      $meta_query[] = array(
+        'key'     => 'membership_parent_order_id',
+        'value'   => $membership['membership_parent_order_id'] ?? null,
+        'compare' => '='
+      );
+    }
     $args = array(
       'post_type' => $this->membership_cpt_slug,
       'post_status' => 'publish',
       'posts_per_page' => -1,
-      'meta_query'     => array(
-        array(
-          'key'     => 'membership_parent_order_id',
-          'value'   => $membership['membership_parent_order_id'] ?? null,
-          'compare' => '='
-        ),
-        array(
-          'key'     => 'user_id',
-          'value'   => $membership['user_id'],
-          'compare' => '='
-        ),
-        array(
-          'key'     => 'membership_starts_at',
-          'value'   => $membership['membership_starts_at'],
-          'compare' => '='
-        ),
-        array(
-          'key'     => 'membership_ends_at',
-          'value'   => $membership['membership_ends_at'],
-          'compare' => '='
-        ),
-        array(
-          'key'     => 'membership_tier_uuid',
-          'value'   => $membership['membership_tier_uuid'],
-          'compare' => '='
-        ),
-        array(
-          'key'     => 'membership_status',
-          'value'   => [ Wicket_Memberships::STATUS_CANCELLED, Wicket_Memberships::STATUS_EXPIRED ],
-          'compare' => 'NOT IN',
-        ),
-      )
+      'meta_query'     => $meta_query,
     );
 
     if( ! empty( $membership['organization_uuid']) ) {
