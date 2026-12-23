@@ -335,7 +335,7 @@ class Membership_Config {
    * End date of a calendar-cycle membership: the end of the season that contains its start.
    *
    * A new membership starts today; a renewal starts the day after the current membership ends.
-   * When no season contains the start, the term runs one year. The result goes through the
+   * When no season contains the start, the term runs one year, ending the day before the anniversary. The result goes through the
    * `wicket_mship_seasonal_end_date` filter.
    *
    * @param  array  $membership  Membership being renewed (needs membership_ends_at); empty for a new membership.
@@ -349,6 +349,12 @@ class Membership_Config {
     $is_new_membership = empty($membership);
     $seasons = $this->get_calendar_seasons();
 
+    // Validation blocks saving a calendar config with no seasons; log it and use the one-year term.
+    if ( empty( $seasons ) ) {
+      Utilities::wc_log_mship_error( 'Config #' . (int) $this->post_id . ' is a calendar cycle with no seasons; used a one-year term.', 'warning' );
+      $seasons = [];
+    }
+
     // Create membership start and default end in MDP timezone
     if ( ! $is_new_membership ) {
       // Step a day on the MDP calendar: a UTC +1 day is 23 or 25 MDP hours across a DST change.
@@ -356,18 +362,18 @@ class Membership_Config {
       $membership_start_dt->setTimezone($mdp_timezone);
       
       $membership_default_end_dt = clone $membership_start_dt;
-      $membership_default_end_dt->modify('+1 year');
+      $membership_default_end_dt->modify('+1 year -1 day');
     } else {
       // For new membership: today at midnight in MDP timezone
       $membership_start_dt = Utilities::get_mdp_day_start('now');
       $membership_start_dt->setTimezone($mdp_timezone);
       
       $membership_default_end_dt = clone $membership_start_dt;
-      $membership_default_end_dt->modify('+1 year');
+      $membership_default_end_dt->modify('+1 year -1 day');
     }
 
-    // Use default end date unless a matching season overrides it
-    $selected_end_dt = $membership_default_end_dt;
+    // Use default end date unless a matching season overrides it. Like every term, it ends at MDP 23:59:59.
+    $selected_end_dt = Utilities::get_mdp_day_end( $membership_default_end_dt->format( 'c' ) );
 
     // Compare using MDP timezone DateTime math
     foreach ($seasons as $season ) {
@@ -481,7 +487,7 @@ class Membership_Config {
       // Count the period from the start's MDP calendar day; its UTC day is a day early east of UTC.
       // Terms start at 00:00:00 and end at 23:59:59, so end the day before the anniversary;
       // the renewal then starts on the anniversary itself and keeps the start day.
-      $the_end_date = $this->mdp_local_ymd( $dates['start_date'], '+' . $period_count . ' ' . $period_type . ' -1 day' );
+      $the_end_date = $this->anniversary_end_ymd( $dates['start_date'], $period_count, $period_type );
       if( in_array( $period_type, ['year', 'month'])
           && (! empty($cycle_data['anniversary_data']['align_end_dates_enabled']) && $cycle_data['anniversary_data']['align_end_dates_enabled'] !== false ) ) {
         switch( $cycle_data['anniversary_data']["align_end_dates_type"] ) {
@@ -552,9 +558,38 @@ class Membership_Config {
   }
 
   /**
+   * End day of an anniversary term that starts at $start_iso.
+   *
+   * The term ends the day before its anniversary. When the end month lacks the start day, it ends on
+   * that month's last day (Jan 31 ends Feb 28), so the next term starts on the 1st.
+   *
+   * @param  string $start_iso     Term start, ISO 8601.
+   * @param  int    $period_count  Number of periods in the term.
+   * @param  string $period_type   'year', 'month' or 'day'.
+   *
+   * @return string  Y-m-d, an MDP calendar day.
+   */
+  private function anniversary_end_ymd( $start_iso, $period_count, $period_type ) {
+    $start = new \DateTime( $this->mdp_local_ymd( $start_iso ), new \DateTimeZone( 'UTC' ) );
+
+    if ( 'day' === $period_type ) {
+      return $start->modify( '+' . $period_count . ' day -1 day' )->format( 'Y-m-d' );
+    }
+
+    $start_day = (int) $start->format( 'j' );
+    $end_month = ( clone $start )->modify( 'first day of this month' )->modify( '+' . $period_count . ' ' . $period_type );
+
+    if ( $start_day > (int) $end_month->format( 't' ) ) {
+      return $end_month->format( 'Y-m-t' );
+    }
+
+    return $end_month->setDate( (int) $end_month->format( 'Y' ), (int) $end_month->format( 'n' ), $start_day )->modify( '-1 day' )->format( 'Y-m-d' );
+  }
+
+  /**
    * Resolve the end date for a calendar-cycle membership whose term starts at
    * $start_iso: the end of the configured season that contains the start, falling
-   * back to start + 1 year when no season covers it. Mirrors the matching loop in
+   * back to a one-year term (ending the day before the anniversary) when no season covers it. Mirrors the matching loop in
    * get_seasonal_end_date() but anchors to an explicit start instead of 'now'.
    *
    * @param string $start_iso ISO 8601 start datetime.
@@ -567,9 +602,10 @@ class Membership_Config {
     $membership_start_dt = Utilities::get_mdp_day_start( $start_iso );
     $membership_start_dt->setTimezone( $mdp_timezone );
 
-    // Default end when no configured season covers the start.
+    // Default end when no configured season covers the start. Like every term, it ends at MDP 23:59:59.
     $selected_end_dt = clone $membership_start_dt;
-    $selected_end_dt->modify( '+1 year' );
+    $selected_end_dt->modify( '+1 year -1 day' );
+    $selected_end_dt = Utilities::get_mdp_day_end( $selected_end_dt->format( 'c' ) );
 
     if ( is_array( $seasons ) ) {
       foreach ( $seasons as $season ) {
@@ -615,7 +651,7 @@ class Membership_Config {
       // Count the period from the start's MDP calendar day; its UTC day is a day early east of UTC.
       // Terms start at 00:00:00 and end at 23:59:59, so end the day before the anniversary;
       // the renewal then starts on the anniversary itself and keeps the start day.
-      $the_end_date = $this->mdp_local_ymd( $dates['start_date'], '+' . $period_count . ' ' . $period_type . ' -1 day' );
+      $the_end_date = $this->anniversary_end_ymd( $dates['start_date'], $period_count, $period_type );
       if ( in_array( $period_type, [ 'year', 'month' ], true )
         && ! empty( $cycle_data['anniversary_data']['align_end_dates_enabled'] )
         && $cycle_data['anniversary_data']['align_end_dates_enabled'] !== false ) {

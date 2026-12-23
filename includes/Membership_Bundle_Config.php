@@ -397,6 +397,35 @@ class Membership_Bundle_Config {
   }
 
   /**
+   * End day of an anniversary term that starts at $start_iso.
+   *
+   * The term ends the day before its anniversary. When the end month lacks the start day, it ends on
+   * that month's last day (Jan 31 ends Feb 28), so the next term starts on the 1st.
+   *
+   * @param  string $start_iso     Term start, ISO 8601.
+   * @param  int    $period_count  Number of periods in the term.
+   * @param  string $period_type   'year', 'month' or 'day'.
+   *
+   * @return string  Y-m-d, an MDP calendar day.
+   */
+  private function anniversary_end_ymd( $start_iso, $period_count, $period_type ) {
+    $start = new \DateTime( $this->mdp_local_ymd( $start_iso ), new \DateTimeZone( 'UTC' ) );
+
+    if ( 'day' === $period_type ) {
+      return $start->modify( '+' . $period_count . ' day -1 day' )->format( 'Y-m-d' );
+    }
+
+    $start_day = (int) $start->format( 'j' );
+    $end_month = ( clone $start )->modify( 'first day of this month' )->modify( '+' . $period_count . ' ' . $period_type );
+
+    if ( $start_day > (int) $end_month->format( 't' ) ) {
+      return $end_month->format( 'Y-m-t' );
+    }
+
+    return $end_month->setDate( (int) $end_month->format( 'Y' ), (int) $end_month->format( 'n' ), $start_day )->modify( '-1 day' )->format( 'Y-m-d' );
+  }
+
+  /**
    * Calculate membership start, end, early-renewal, and expiration dates.
    *
    * Follows the same logic as Membership_Config::get_membership_dates().
@@ -423,7 +452,7 @@ class Membership_Bundle_Config {
       // Count the period from the start's MDP calendar day; its UTC day is a day early east of UTC.
       // Terms start at 00:00:00 and end at 23:59:59, so end the day before the anniversary;
       // the renewal then starts on the anniversary itself and keeps the start day.
-      $the_end_date = $this->mdp_local_ymd( $dates['start_date'], '+' . $period_count . ' ' . $period_type . ' -1 day' );
+      $the_end_date = $this->anniversary_end_ymd( $dates['start_date'], $period_count, $period_type );
 
       // End-date alignment snaps the calculated end to a predictable day within the
       // month so admins can batch-process renewals on a fixed schedule. Only applies
@@ -781,7 +810,7 @@ class Membership_Bundle_Config {
    * Calculate the seasonal (calendar) end date for a new or renewing membership.
    *
    * Compares the membership start date against configured seasons and uses the
-   * season end date when one matches, falling back to start + 1 year.
+   * season end date when one matches, falling back to a one-year term that ends the day before the anniversary.
    *
    * @param array $membership Membership data array (empty for new memberships).
    * @return string ISO 8601 date string.
@@ -792,22 +821,28 @@ class Membership_Bundle_Config {
     $is_new_membership = empty( $membership ) || ! isset( $membership['membership_ends_at'] );
     $seasons           = $this->get_calendar_seasons();
 
+    // Validation blocks saving a calendar config with no seasons; log it and use the one-year term.
+    if ( empty( $seasons ) ) {
+      Utilities::wc_log_mship_error( 'Config #' . (int) $this->post_id . ' is a calendar cycle with no seasons; used a one-year term.', 'warning' );
+      $seasons = [];
+    }
+
     if ( ! $is_new_membership ) {
       // Day after the current end on the MDP calendar: a UTC +1 day is 23 or 25 MDP hours across a DST change.
       $membership_start_dt = Utilities::get_mdp_day_start( $this->mdp_local_ymd( $membership['membership_ends_at'], '+1 day' ) );
       $membership_start_dt->setTimezone( $mdp_timezone );
       $membership_default_end_dt = clone $membership_start_dt;
-      $membership_default_end_dt->modify( '+1 year' );
+      $membership_default_end_dt->modify( '+1 year -1 day' );
     } elseif ( ! empty( $membership['start_date'] ) ) {
       $membership_start_dt = Utilities::get_mdp_day_start( $membership['start_date'] );
       $membership_start_dt->setTimezone( $mdp_timezone );
       $membership_default_end_dt = clone $membership_start_dt;
-      $membership_default_end_dt->modify( '+1 year' );
+      $membership_default_end_dt->modify( '+1 year -1 day' );
     } else {
       $membership_start_dt = Utilities::get_mdp_day_start( 'now' );
       $membership_start_dt->setTimezone( $mdp_timezone );
       $membership_default_end_dt = clone $membership_start_dt;
-      $membership_default_end_dt->modify( '+1 year' );
+      $membership_default_end_dt->modify( '+1 year -1 day' );
     }
 
     $selected_end_dt = $membership_default_end_dt;
