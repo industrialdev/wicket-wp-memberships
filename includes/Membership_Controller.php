@@ -465,8 +465,9 @@ function get_item_data ( $other_data, $cart_item ) {
   /**
    * Decide whether a cart line gets a prorated first payment.
    *
-   * Only a new purchase of a prorated tier product billed once a year qualifies. Bundle members
-   * and admin-created orders never reach the cart, so they need no check here.
+   * Only a new purchase of a prorated tier product whose billing period matches the season length
+   * qualifies, so one payment covers the whole season. Bundle members and admin-created orders
+   * never reach the cart, so they need no check here.
    *
    * @see atlas://plans/feature-configurable-proration.md
    * @since 1.1.0
@@ -494,13 +495,6 @@ function get_item_data ( $other_data, $cart_item ) {
       return null;
     }
     if ( class_exists( '\WC_Subscriptions_Synchroniser' ) && \WC_Subscriptions_Synchroniser::is_product_synced( $product ) ) {
-      return null;
-    }
-
-    // The season ratio scales a price that pays for the whole season. A monthly or multi-year
-    // price pays for a different span, so scaling it by the season left gives a meaningless charge.
-    if ( \WC_Subscriptions_Product::get_period( $product ) !== 'year'
-      || (int) \WC_Subscriptions_Product::get_interval( $product ) !== 1 ) {
       return null;
     }
 
@@ -547,6 +541,24 @@ function get_item_data ( $other_data, $cart_item ) {
 
     // A ratio below 1 means a season matched, so the season is never null here.
     $season = $config->get_proration_season();
+
+    // The ratio is a share of the season, so it only fits a price that pays for exactly one season:
+    // a 2-year price on a 2-year season. A monthly price, or a 1-year price on a 2-year season,
+    // pays for a different span, and scaling it by the season left gives a meaningless charge.
+    $months_per_period = [ 'year' => 12, 'month' => 1 ];
+    $period            = \WC_Subscriptions_Product::get_period( $product );
+    if ( ! isset( $months_per_period[ $period ] ) ) {
+      return null;
+    }
+    $billing_months = $months_per_period[ $period ] * (int) \WC_Subscriptions_Product::get_interval( $product );
+
+    // Round the season to whole months so one typed a few days short (Jan 1 to Dec 30) still matches.
+    $utc           = new \DateTimeZone( 'UTC' );
+    $season_length = ( new \DateTime( $season['start'], $utc ) )->diff( ( new \DateTime( $season['end'], $utc ) )->modify( '+1 day' ) );
+    $season_months = $season_length->y * 12 + $season_length->m + ( $season_length->d >= 15 ? 1 : 0 );
+    if ( $billing_months !== $season_months ) {
+      return null;
+    }
 
     return [
       'tier_id'      => (int) $tier->get_membership_tier_post_id(),

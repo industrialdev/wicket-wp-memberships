@@ -71,6 +71,8 @@ These examples use a season from January 1 to December 31 and a product priced a
 
 Prices round to the nearest cent.
 
+A season can be longer than 1 year if the product is billed for the same length. For a season from July 1, 2026 to June 30, 2028 and a product priced at $240.00 every 2 years, a member who joins on December 10, 2026 with the **Monthly** rate pays for 19 of the 24 months: $190.00. With the **Annually** rate the member pays the full $240.00.
+
 ## What the Member Sees
 
 - **Product and shop pages** show the full price.
@@ -88,7 +90,7 @@ Proration applies only to a new purchase. The member pays the full price in thes
 - The member resubscribes to a cancelled or expired subscription.
 - The member switches a subscription from one product to another.
 - The product has a free trial. WooCommerce Subscriptions charges only the sign-up fee up front, as usual.
-- The product is not billed once a year, for example a monthly product. Proration takes a share of a price that pays for the whole season, so it applies only to products billed every 1 year.
+- The product's billing period does not match the season length. Proration takes a share of a price that pays for the whole season, so the product must be billed once per season: every 1 year for a 1-year season, every 2 years for a 2-year season. A monthly product, or a 1-year product on a 2-year season, pays full price. The season length is rounded to whole months, so a season from January 1 to December 30 still counts as 1 year.
 - The purchase date is not inside any season of the config.
 - The membership comes from a membership bundle, or an admin creates the order in the WordPress admin.
 
