@@ -59,15 +59,17 @@ class Cycle_Data_Validator {
       return $errors;
     }
 
-    if ( ! in_array( $value['cycle_type'], [ 'calendar', 'anniversary' ] ) ) {
+    $cycle_type = $value['cycle_type'] ?? null;
+
+    if ( ! in_array( $cycle_type, [ 'calendar', 'anniversary' ], true ) ) {
       $errors->add( 'rest_invalid_param_cycle_type', __( 'The cycle type must be either calendar or anniversary.', 'wicket-memberships' ), array( 'status' => 400 ) );
     }
 
-    if ( $value['cycle_type'] === 'anniversary' ) {
+    if ( $cycle_type === 'anniversary' ) {
       $this->validate_anniversary( $value, $errors );
     }
 
-    if ( $value['cycle_type'] === 'calendar' ) {
+    if ( $cycle_type === 'calendar' ) {
       $this->validate_calendar( $value, $errors );
     }
 
@@ -93,16 +95,18 @@ class Cycle_Data_Validator {
    * @return void
    */
   private function validate_anniversary( $value, $errors ) {
-    if ( intval( $value['anniversary_data']['period_count'] ) < 1 ) {
+    $data = is_array( $value['anniversary_data'] ?? null ) ? $value['anniversary_data'] : [];
+
+    if ( ! is_scalar( $data['period_count'] ?? null ) || intval( $data['period_count'] ) < 1 ) {
       $errors->add( 'rest_invalid_param_anniversary_period_count', __( 'The anniversary period count must be greater than 0.', 'wicket-memberships' ), array( 'status' => 400 ) );
     }
 
-    if ( ! in_array( $value['anniversary_data']['period_type'], [ 'year', 'month', 'week' ] ) ) {
+    if ( ! in_array( $data['period_type'] ?? null, [ 'year', 'month', 'week' ], true ) ) {
       $errors->add( 'rest_invalid_param_anniversary_period_type', __( 'The anniversary period type must be year, month, or week.', 'wicket-memberships' ), array( 'status' => 400 ) );
     }
 
-    if ( $value['anniversary_data']['align_end_dates_enabled'] === true ) {
-      if ( ! in_array( $value['anniversary_data']['align_end_dates_type'], [ 'first-day-of-month', '15th-of-month', 'last-day-of-month' ] ) ) {
+    if ( ( $data['align_end_dates_enabled'] ?? null ) === true ) {
+      if ( ! in_array( $data['align_end_dates_type'] ?? null, [ 'first-day-of-month', '15th-of-month', 'last-day-of-month' ], true ) ) {
         $errors->add( 'rest_invalid_param_anniversary_align_end_dates_type', __( 'The anniversary align end dates type must be first-day-of-month, 15th-of-month, or last-day-of-month.', 'wicket-memberships' ), array( 'status' => 400 ) );
       }
     }
@@ -124,6 +128,15 @@ class Cycle_Data_Validator {
       return;
     }
 
+    // A season that is not an object cannot be read. Report it once and stop.
+    foreach ( $value['calendar_items'] as $item ) {
+      if ( ! is_array( $item ) ) {
+        $errors->add( 'rest_invalid_param_calendar_items', __( 'Each calendar item must be an object.', 'wicket-memberships' ), array( 'status' => 400 ) );
+
+        return;
+      }
+    }
+
     // Normalize dates for validation so legacy/partial season data
     // (e.g. bare Y-m-d dates missing a time component) is checked
     // against the same day boundaries that will actually be stored.
@@ -134,7 +147,7 @@ class Cycle_Data_Validator {
     }
 
     $active_seasons = array_filter( $value['calendar_items'], function ( $item ) {
-      return $item['active'] === true;
+      return ( $item['active'] ?? null ) === true;
     } );
 
     if ( count( $active_seasons ) < 1 ) {
@@ -155,9 +168,10 @@ class Cycle_Data_Validator {
         $errors->add( 'rest_invalid_param_calendar_end_date', __( 'The calendar end date must not be empty.', 'wicket-memberships' ), array( 'status' => 400 ) );
       }
 
-      // A date that no parser reads gets its own error, and skips the order check.
+      // A date that no parser reads gets its own error. A missing date has its error above. Neither gets the order check.
       $unreadable_start = $this->is_unreadable_date( $item, 'start_date' );
       $unreadable_end   = $this->is_unreadable_date( $item, 'end_date' );
+      $unusable_dates   = $unreadable_start || $unreadable_end || $this->has_missing_date( $item );
 
       if ( $unreadable_start ) {
         $errors->add( 'rest_invalid_param_calendar_start_date', __( 'The calendar start date must be a valid date.', 'wicket-memberships' ), array( 'status' => 400 ) );
@@ -167,14 +181,14 @@ class Cycle_Data_Validator {
         $errors->add( 'rest_invalid_param_calendar_end_date', __( 'The calendar end date must be a valid date.', 'wicket-memberships' ), array( 'status' => 400 ) );
       }
 
-      if ( ! $unreadable_start && ! $unreadable_end && strtotime( $item['start_date'] ) > strtotime( $item['end_date'] ) ) {
+      if ( ! $unusable_dates && strtotime( $item['start_date'] ) > strtotime( $item['end_date'] ) ) {
         $errors->add( 'rest_invalid_param_calendar_dates', __( 'The season start date must be before the end date.', 'wicket-memberships' ), array( 'status' => 400 ) );
       }
     }
 
-    // A date that no parser reads has its own error. The gaps and overlaps cannot be judged until it is fixed.
+    // A date that is missing or that no parser reads has its own error. The gaps and overlaps cannot be judged until it is fixed.
     foreach ( $value['calendar_items'] as $item ) {
-      if ( $this->has_unreadable_date( $item ) ) {
+      if ( $this->has_unreadable_date( $item ) || $this->has_missing_date( $item ) ) {
         return;
       }
     }
@@ -249,7 +263,7 @@ class Cycle_Data_Validator {
     }
 
     if ( $proration_enabled === true ) {
-      if ( $value['cycle_type'] !== 'calendar' ) {
+      if ( ( $value['cycle_type'] ?? null ) !== 'calendar' ) {
         $errors->add( 'rest_invalid_param_proration_cycle_type', __( 'Proration is only available for calendar cycles.', 'wicket-memberships' ), array( 'status' => 400 ) );
       }
 
@@ -271,7 +285,18 @@ class Cycle_Data_Validator {
   }
 
   /**
-   * Check whether one date of a season is set but that no date parser reads it. An empty date is not unreadable.
+   * Check whether a season lacks a start or end date. A missing or empty date is not unreadable.
+   *
+   * @param mixed $item  A season item.
+   *
+   * @return bool
+   */
+  private function has_missing_date( $item ) {
+    return ! is_array( $item ) || empty( $item['start_date'] ) || empty( $item['end_date'] );
+  }
+
+  /**
+   * Check whether one date of a season is set but that no date parser reads it. A value that is not a string is unreadable.
    *
    * @param mixed  $item   A season item.
    * @param string $field  'start_date' or 'end_date'.
@@ -279,7 +304,11 @@ class Cycle_Data_Validator {
    * @return bool
    */
   private function is_unreadable_date( $item, $field ) {
-    return is_array( $item ) && ! empty( $item[ $field ] ) && false === strtotime( $item[ $field ] );
+    if ( ! is_array( $item ) || empty( $item[ $field ] ) ) {
+      return false;
+    }
+
+    return ! is_string( $item[ $field ] ) || false === strtotime( $item[ $field ] );
   }
 
   /**
@@ -335,7 +364,7 @@ class Cycle_Data_Validator {
     }
 
     foreach ( $calendar_items as $key => $item ) {
-      if ( ! empty( $item['start_date'] ) ) {
+      if ( ! empty( $item['start_date'] ) && is_string( $item['start_date'] ) ) {
         try {
           $calendar_items[ $key ]['start_date'] = Utilities::get_mdp_day_start( $this->get_season_boundary_day( $item['start_date'], false ) )->format( 'c' );
         } catch ( \InvalidArgumentException $e ) {
@@ -345,7 +374,7 @@ class Cycle_Data_Validator {
         }
       }
 
-      if ( ! empty( $item['end_date'] ) ) {
+      if ( ! empty( $item['end_date'] ) && is_string( $item['end_date'] ) ) {
         try {
           $calendar_items[ $key ]['end_date'] = Utilities::get_mdp_day_end( $this->get_season_boundary_day( $item['end_date'], true ) )->format( 'c' );
         } catch ( \InvalidArgumentException $e ) {
