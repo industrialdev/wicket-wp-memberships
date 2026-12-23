@@ -3,7 +3,9 @@
 `,Yb=(Qt`
   ${Fb}
 `,Gt(Jt.Disabled)`
-  opacity: 0.5;
+  &.components-disabled {
+    opacity: 0.5;
+  }
 `,Qt`
   .select__option {
     cursor: pointer;

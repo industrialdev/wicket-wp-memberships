@@ -3,7 +3,9 @@
 `,Yc=Zt`
   ${Fc}
 `,Uc=$t(b.Disabled)`
-  opacity: 0.5;
+  &.components-disabled {
+    opacity: 0.5;
+  }
 `,Vc=(Zt`
   .select__option {
     cursor: pointer;
