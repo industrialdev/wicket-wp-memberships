@@ -3,6 +3,7 @@ import { FlexBlock } from "@wordpress/components";
 import AdminLoadingSkeleton from "./AdminLoadingSkeleton";
 import ModalPostSelector from "./ModalPostSelector";
 import { LabelWpStyled, SelectWpStyled } from "../styled_elements";
+import { RequiredLabel } from "./RequiredMark";
 
 const RENEWAL_TYPE_OPTIONS = [
   { label: __("Subscription", "wicket-memberships"), value: "subscription" },
@@ -37,7 +38,7 @@ const RenewalTypeSection = ({
       <div style={{ marginTop: "15px" }}>
         <FlexBlock>
           <LabelWpStyled htmlFor="renewal_type">
-            {__("Renewal Type", "wicket-memberships")}
+            <RequiredLabel>{__("Renewal Type", "wicket-memberships")}</RequiredLabel>
           </LabelWpStyled>
           <SelectWpStyled
             classNamePrefix="select"
@@ -62,6 +63,7 @@ const RenewalTypeSection = ({
               value={selectedPostOption}
               onChange={onRenewalFormPostIdChange}
               disabled={disabled}
+              required
               isLoadingValue={isLoadingValue}
               loadOptions={loadPostOptions}
               columns={[

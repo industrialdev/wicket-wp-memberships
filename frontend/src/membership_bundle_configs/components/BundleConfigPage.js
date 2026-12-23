@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { __ } from "@wordpress/i18n";
 import apiFetch from "@wordpress/api-fetch";
 import AdminNoticeStack from "../../shared/components/AdminNoticeStack";
@@ -61,9 +61,11 @@ const BundleConfigPageContent = ({
     const errors = [];
 
     if (!form.name) {
-      errors.push(
-        __("Bundle Configuration Name is required", "wicket-memberships"),
-      );
+      errors.push({
+        id: "error-name",
+        field: "name",
+        message: __("Bundle Configuration Name is required", "wicket-memberships"),
+      });
     }
 
     setSubmitErrors(errors);
@@ -98,10 +100,26 @@ const BundleConfigPageContent = ({
 
       setSubmitting(false);
     } catch (error) {
-      setSubmitErrors(normalizeApiErrors(error));
+      setSubmitErrors(
+        normalizeApiErrors(error).map((message, index) => ({
+          id: `submit-error-${index}`,
+          message,
+        })),
+      );
       setSubmitting(false);
     }
   };
+
+  // An error of a field goes away as soon as the field is valid again, and stays away until the next save.
+  useEffect(() => {
+    if (form.name) {
+      setSubmitErrors((errors) => {
+        const remaining = errors.filter((error) => error.field !== "name");
+
+        return remaining.length === errors.length ? errors : remaining;
+      });
+    }
+  }, [form.name]);
 
   const notices = [
     ...(isEditing && recordRequest.status === "error"
@@ -142,10 +160,10 @@ const BundleConfigPageContent = ({
           },
         ]
       : []),
-    ...submitErrors.map((message, index) => ({
-      id: `submit-error-${index}`,
+    ...submitErrors.map((error) => ({
+      id: error.id,
       status: "warning",
-      message,
+      message: error.message,
     })),
   ];
 
@@ -156,6 +174,11 @@ const BundleConfigPageContent = ({
       <BundleConfigForm
         form={form}
         bundleConfigListUrl={bundleConfigListUrl}
+        fieldErrors={Object.fromEntries(
+          submitErrors
+            .filter((error) => error.field)
+            .map((error) => [error.field, error.message]),
+        )}
         isEditing={isEditing}
         isRecordReady={isRecordReady}
         isSubmitting={isSubmitting}

@@ -1,6 +1,9 @@
 <?php
 namespace Wicket_Memberships;
 
+use Wicket_Memberships\Config\Cycle_Dates;
+use Wicket_Memberships\Config\Cycle_Settings;
+
 /**
  * Represents a Membership Bundle Config CPT record.
  *
@@ -106,11 +109,7 @@ class Membership_Bundle_Config {
    * @return int|false
    */
   public function get_renewal_window_days() {
-    if ( isset( $this->renewal_window_data['days_count'] ) && is_numeric( $this->renewal_window_data['days_count'] ) ) {
-      return intval( $this->renewal_window_data['days_count'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->renewal_window_days();
   }
 
   /**
@@ -120,11 +119,7 @@ class Membership_Bundle_Config {
    * @return string|false
    */
   public function get_renewal_window_callout_header( $lang = 'en' ) {
-    if ( isset( $this->renewal_window_data['locales'][ $lang ]['callout_header'] ) ) {
-      return sanitize_text_field( $this->renewal_window_data['locales'][ $lang ]['callout_header'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->renewal_window_callout( 'callout_header', $lang );
   }
 
   /**
@@ -134,11 +129,7 @@ class Membership_Bundle_Config {
    * @return string|false
    */
   public function get_renewal_window_callout_content( $lang = 'en' ) {
-    if ( isset( $this->renewal_window_data['locales'][ $lang ]['callout_content'] ) ) {
-      return sanitize_text_field( $this->renewal_window_data['locales'][ $lang ]['callout_content'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->renewal_window_callout( 'callout_content', $lang );
   }
 
   /**
@@ -148,11 +139,7 @@ class Membership_Bundle_Config {
    * @return string|false
    */
   public function get_renewal_window_callout_button_label( $lang = 'en' ) {
-    if ( isset( $this->renewal_window_data['locales'][ $lang ]['callout_button_label'] ) ) {
-      return sanitize_text_field( $this->renewal_window_data['locales'][ $lang ]['callout_button_label'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->renewal_window_callout( 'callout_button_label', $lang );
   }
 
   // -------------------------------------------------------------------------
@@ -169,11 +156,7 @@ class Membership_Bundle_Config {
    * @return int|false
    */
   public function get_late_fee_window_product_id() {
-    if ( isset( $this->late_fee_window_data['product_id'] ) ) {
-      return intval( $this->late_fee_window_data['product_id'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->late_fee_window_product_id();
   }
 
   /**
@@ -182,11 +165,7 @@ class Membership_Bundle_Config {
    * @return int|false
    */
   public function get_late_fee_window_days() {
-    if ( isset( $this->late_fee_window_data['days_count'] ) && is_numeric( $this->late_fee_window_data['days_count'] ) ) {
-      return intval( $this->late_fee_window_data['days_count'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->late_fee_window_days();
   }
 
   /**
@@ -196,11 +175,7 @@ class Membership_Bundle_Config {
    * @return string|false
    */
   public function get_late_fee_window_callout_header( $lang = 'en' ) {
-    if ( isset( $this->late_fee_window_data['locales'][ $lang ]['callout_header'] ) ) {
-      return sanitize_text_field( $this->late_fee_window_data['locales'][ $lang ]['callout_header'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->late_fee_window_callout( 'callout_header', $lang );
   }
 
   /**
@@ -210,11 +185,7 @@ class Membership_Bundle_Config {
    * @return string|false
    */
   public function get_late_fee_window_callout_content( $lang = 'en' ) {
-    if ( isset( $this->late_fee_window_data['locales'][ $lang ]['callout_content'] ) ) {
-      return sanitize_text_field( $this->late_fee_window_data['locales'][ $lang ]['callout_content'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->late_fee_window_callout( 'callout_content', $lang );
   }
 
   /**
@@ -224,11 +195,7 @@ class Membership_Bundle_Config {
    * @return string|false
    */
   public function get_late_fee_window_callout_button_label( $lang = 'en' ) {
-    if ( isset( $this->late_fee_window_data['locales'][ $lang ]['callout_button_label'] ) ) {
-      return sanitize_text_field( $this->late_fee_window_data['locales'][ $lang ]['callout_button_label'] );
-    }
-
-    return false;
+    return $this->cycle_settings()->late_fee_window_callout( 'callout_button_label', $lang );
   }
 
   // -------------------------------------------------------------------------
@@ -256,60 +223,15 @@ class Membership_Bundle_Config {
    * @return string|false 'calendar' | 'anniversary', or false.
    */
   public function get_cycle_type() {
-    if ( isset( $this->cycle_data['cycle_type'] ) && in_array( $this->cycle_data['cycle_type'], [ 'calendar', 'anniversary' ] ) ) {
-      return $this->cycle_data['cycle_type'];
-    }
-
-    return false;
+    return $this->cycle_settings()->cycle_type();
   }
 
-  /**
-   * Get the calendar seasons from cycle data.
-   *
-   * Converts start_date and end_date to ISO 8601 using the WordPress timezone.
-   *
-   * @return array|false
-   */
   public function get_calendar_seasons() {
-    if ( ! isset( $this->cycle_data['calendar_items'] ) || ! is_array( $this->cycle_data['calendar_items'] ) ) {
-      return false;
-    }
-
-    $seasons = $this->cycle_data['calendar_items'];
-
-    // Pass the raw date straight through; collapsing via strtotime()/date('Y-m-d')
-    // first reads the UTC day and shifts the boundary a day forward.
-    foreach ( $seasons as $key => $season ) {
-      $seasons[ $key ]['start_date'] = Utilities::get_mdp_day_start( $season['start_date'] )->format( 'c' );
-      $seasons[ $key ]['end_date']   = Utilities::get_mdp_day_end( $season['end_date'] )->format( 'c' );
-    }
-
-    return $seasons;
+    return $this->cycle_dates()->calendar_seasons();
   }
 
-  /**
-   * Get the current calendar season based on today's date.
-   *
-   * @return array|false
-   */
   public function get_current_calendar_season() {
-    $seasons = $this->get_calendar_seasons();
-
-    if ( empty( $seasons ) ) {
-      return false;
-    }
-
-    $current_time = strtotime( 'now' );
-
-    foreach ( $seasons as $season ) {
-      if ( $season['active'] &&
-        ( $current_time >= strtotime( $season['start_date'] ) && $current_time <= strtotime( $season['end_date'] ) )
-      ) {
-        return $season;
-      }
-    }
-
-    return false;
+    return $this->cycle_dates()->current_calendar_season();
   }
 
   /**
@@ -318,15 +240,34 @@ class Membership_Bundle_Config {
    * @return array { period_count: int, period_type: string }
    */
   public function get_period_data() {
-    if ( $this->get_cycle_type() == 'anniversary' ) {
-      $period['period_count'] = $this->cycle_data['anniversary_data']['period_count'];
-      $period['period_type']  = $this->cycle_data['anniversary_data']['period_type'];
-    } else {
-      $period['period_count'] = 1;
-      $period['period_type']  = 'year';
-    }
+    return $this->cycle_settings()->period_data();
+  }
 
-    return $period;
+  /**
+   * Build the settings lookups for this config, from the constructor copy of the meta.
+   *
+   * @return Cycle_Settings
+   */
+  private function cycle_settings() {
+    return new Cycle_Settings( $this->cycle_data, $this->renewal_window_data, $this->late_fee_window_data );
+  }
+
+  /**
+   * Build the date calculator for this config.
+   *
+   * @param array|false|null $cycle_data  Cycle data to use. Defaults to the constructor copy.
+   *
+   * @return Cycle_Dates
+   */
+  private function cycle_dates( $cycle_data = null ) {
+    return new Cycle_Dates(
+      null === $cycle_data ? $this->cycle_data : $cycle_data,
+      $this->renewal_window_data,
+      $this->late_fee_window_data,
+      null,
+      null,
+      (int) $this->post_id
+    );
   }
 
   /**
@@ -340,18 +281,7 @@ class Membership_Bundle_Config {
    * @return string|null The window's opening (UTC ISO 8601) when blocked, null when renewal is allowed.
    */
   public function is_valid_renewal_date( $membership, $date = null ) {
-    if ( $date ) {
-      $current_timestamp = strtotime( $date );
-    } else {
-      $current_timestamp = time();
-    }
-
-    // The window opens N days before the CURRENT membership's end.
-    $early_renew_at = $this->get_early_renew_at_for_end( $membership['membership_ends_at'] );
-
-    if ( $early_renew_at !== null && $current_timestamp < strtotime( $early_renew_at ) ) {
-      return $early_renew_at;
-    }
+    return $this->cycle_dates()->is_valid_renewal_date( $membership, $date );
   }
 
   /**
@@ -364,65 +294,7 @@ class Membership_Bundle_Config {
    * @return string|null UTC ISO 8601, or null when no renewal window is configured.
    */
   public function get_early_renew_at_for_end( $end_date_iso ) {
-    $early_renewal_in_days = $this->get_renewal_window_days();
-    if ( empty( $early_renewal_in_days ) ) {
-      return null;
-    }
-
-    $early_renew_date_string = $this->mdp_local_ymd( $end_date_iso, '-' . $early_renewal_in_days . ' days' );
-    return Utilities::get_mdp_day_start( $early_renew_date_string )->format( 'c' );
-  }
-
-  /**
-   * Convert an ISO datetime to its Y-m-d in the MDP timezone, optionally after a relative
-   * modify ('+5 days', '-30 days'). Mirrors Membership_Config::mdp_local_ymd(): a bare Y-m-d
-   * is already an MDP calendar day.
-   *
-   * @param string $iso_date ISO 8601 datetime (typically a get_mdp_day_* result) or a bare Y-m-d.
-   * @param string $modify   Optional relative modify applied in the MDP timezone.
-   * @return string Y-m-d in the MDP timezone.
-   */
-  private function mdp_local_ymd( $iso_date, $modify = '' ) {
-    $mdp_timezone = Utilities::get_mdp_timezone();
-    if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', trim( (string) $iso_date ) ) ) {
-      $dt = new \DateTime( trim( $iso_date ), $mdp_timezone );
-    } else {
-      $dt = new \DateTime( $iso_date );
-      $dt->setTimezone( $mdp_timezone );
-    }
-    if ( $modify !== '' ) {
-      $dt->modify( $modify );
-    }
-    return $dt->format( 'Y-m-d' );
-  }
-
-  /**
-   * End day of an anniversary term that starts at $start_iso.
-   *
-   * The term ends the day before its anniversary. When the end month lacks the start day, it ends on
-   * that month's last day (Jan 31 ends Feb 28), so the next term starts on the 1st.
-   *
-   * @param  string $start_iso     Term start, ISO 8601.
-   * @param  int    $period_count  Number of periods in the term.
-   * @param  string $period_type   'year', 'month' or 'day'.
-   *
-   * @return string  Y-m-d, an MDP calendar day.
-   */
-  private function anniversary_end_ymd( $start_iso, $period_count, $period_type ) {
-    $start = new \DateTime( $this->mdp_local_ymd( $start_iso ), new \DateTimeZone( 'UTC' ) );
-
-    if ( 'day' === $period_type ) {
-      return $start->modify( '+' . $period_count . ' day -1 day' )->format( 'Y-m-d' );
-    }
-
-    $start_day = (int) $start->format( 'j' );
-    $end_month = ( clone $start )->modify( 'first day of this month' )->modify( '+' . $period_count . ' ' . $period_type );
-
-    if ( $start_day > (int) $end_month->format( 't' ) ) {
-      return $end_month->format( 'Y-m-t' );
-    }
-
-    return $end_month->setDate( (int) $end_month->format( 'Y' ), (int) $end_month->format( 'n' ), $start_day )->modify( '-1 day' )->format( 'Y-m-d' );
+    return $this->cycle_dates()->early_renew_at_for_end( $end_date_iso );
   }
 
   /**
@@ -439,66 +311,15 @@ class Membership_Bundle_Config {
    * @return array { start_date, end_date, expires_at?, early_renew_at? }
    */
   public function get_membership_dates( $membership = [] ) {
+    // The cycle type and the anniversary rules are read fresh; the seasons come from the constructor copy.
     $cycle_data = $this->get_cycle_data();
-
-    // Anniversary cycle: end date is calculated relative to the individual member's
-    // start date, so each member has their own personal period.
-    if ( $cycle_data['cycle_type'] == 'anniversary' ) {
-      $dates['start_date'] = $this->get_anniversary_start_date( $membership );
-      $period_count = ! empty( $cycle_data['anniversary_data']['period_count'] ) && is_numeric( $cycle_data['anniversary_data']['period_count'] )
-        ? $cycle_data['anniversary_data']['period_count'] : 1;
-      $period_type = ! in_array( $cycle_data['anniversary_data']['period_type'], [ 'year', 'month', 'day' ] )
-        ? 'year' : $cycle_data['anniversary_data']['period_type'];
-      // Count the period from the start's MDP calendar day; its UTC day is a day early east of UTC.
-      // Terms start at 00:00:00 and end at 23:59:59, so end the day before the anniversary;
-      // the renewal then starts on the anniversary itself and keeps the start day.
-      $the_end_date = $this->anniversary_end_ymd( $dates['start_date'], $period_count, $period_type );
-
-      // End-date alignment snaps the calculated end to a predictable day within the
-      // month so admins can batch-process renewals on a fixed schedule. Only applies
-      // to year/month periods — day periods are already precise enough.
-      if ( in_array( $period_type, [ 'year', 'month' ] )
-        && ( ! empty( $cycle_data['anniversary_data']['align_end_dates_enabled'] ) && $cycle_data['anniversary_data']['align_end_dates_enabled'] !== false )
-      ) {
-        switch ( $cycle_data['anniversary_data']['align_end_dates_type'] ) {
-          // These snap from the anniversary itself; the day before would pull a start on the 1st or 15th back a month.
-          case 'first-day-of-month':
-            $the_end_date = date( 'Y-m-01', strtotime( $the_end_date . ' +1 day' ) );
-            break;
-          case '15th-of-month':
-            $the_end_date = date( 'Y-m-15', strtotime( $the_end_date . ' +1 day' ) );
-            break;
-          case 'last-day-of-month':
-            $the_end_date = date( 'Y-m-t', strtotime( $the_end_date ) );
-            break;
-        }
-      }
-
-      $dates['end_date'] = Utilities::get_mdp_day_end( $the_end_date )->format( 'c' );
-    } else {
-      $dates['start_date'] = $this->get_seasonal_start_date( $membership );
-      $dates['end_date']   = $this->get_seasonal_end_date( $membership );
+    $cycle_data = is_array( $cycle_data ) ? $cycle_data : [];
+    unset( $cycle_data['calendar_items'] );
+    if ( isset( $this->cycle_data['calendar_items'] ) ) {
+      $cycle_data['calendar_items'] = $this->cycle_data['calendar_items'];
     }
 
-    // Grace period extends the expiration beyond the nominal end date, giving members
-    // time to renew after lapsing without immediately losing access in MDP.
-    // Window day maths runs on the MDP-local day: a UTC Y-m-d of an MDP day boundary is
-    // off by one for zones behind UTC.
-    $grace_period_in_days = $this->get_late_fee_window_days();
-    if ( ! empty( $grace_period_in_days ) ) {
-      $expires_date_string = $this->mdp_local_ymd( $dates['end_date'], '+' . $grace_period_in_days . ' days' );
-      $dates['expires_at'] = Utilities::get_mdp_day_end( $expires_date_string )->format( 'c' );
-    }
-
-    // Renewal window opens a self-serve renewal portal before the period ends so the
-    // member can renew without a lapse. Counted back from this term's own end; a renewal
-    // anchored to the previous end would store an opening that has already passed.
-    $early_renew_at = $this->get_early_renew_at_for_end( $dates['end_date'] );
-    if ( $early_renew_at !== null ) {
-      $dates['early_renew_at'] = $early_renew_at;
-    }
-
-    return $dates;
+    return $this->cycle_dates( $cycle_data )->for_membership( $membership );
   }
 
   // -------------------------------------------------------------------------
@@ -764,102 +585,4 @@ class Membership_Bundle_Config {
     return false;
   }
 
-  /**
-   * Calculate the anniversary start date for a new or renewing membership.
-   *
-   * @param array $membership Membership data array (empty for new memberships).
-   * @return string ISO 8601 date string.
-   */
-  private function get_anniversary_start_date( $membership = [] ) {
-    $is_new_membership = empty( $membership ) || ! isset( $membership['membership_ends_at'] );
-
-    if ( ! $is_new_membership ) {
-      // Day after the current end on the MDP calendar: a UTC +1 day is 23 or 25 MDP hours across a DST change.
-      $utc_date = Utilities::get_mdp_day_start( $this->mdp_local_ymd( $membership['membership_ends_at'], '+1 day' ) );
-    } elseif ( ! empty( $membership['start_date'] ) ) {
-      $utc_date = Utilities::get_mdp_day_start( $membership['start_date'] );
-    } else {
-      $utc_date = Utilities::get_mdp_day_start( 'now' );
-    }
-
-    return $utc_date->format( 'c' );
-  }
-
-  /**
-   * Calculate the seasonal (calendar) start date for a new or renewing membership.
-   *
-   * @param array $membership Membership data array (empty for new memberships).
-   * @return string ISO 8601 date string.
-   */
-  private function get_seasonal_start_date( $membership = [] ) {
-    $is_new_membership = empty( $membership ) || ! isset( $membership['membership_ends_at'] );
-
-    if ( ! $is_new_membership ) {
-      // Day after the current end on the MDP calendar: a UTC +1 day is 23 or 25 MDP hours across a DST change.
-      $utc_date = Utilities::get_mdp_day_start( $this->mdp_local_ymd( $membership['membership_ends_at'], '+1 day' ) );
-    } elseif ( ! empty( $membership['start_date'] ) ) {
-      $utc_date = Utilities::get_mdp_day_start( $membership['start_date'] );
-    } else {
-      $utc_date = Utilities::get_mdp_day_start( 'now' );
-    }
-
-    return $utc_date->format( 'c' );
-  }
-
-  /**
-   * Calculate the seasonal (calendar) end date for a new or renewing membership.
-   *
-   * Compares the membership start date against configured seasons and uses the
-   * season end date when one matches, falling back to a one-year term that ends the day before the anniversary.
-   *
-   * @param array $membership Membership data array (empty for new memberships).
-   * @return string ISO 8601 date string.
-   */
-  private function get_seasonal_end_date( $membership = [] ) {
-    $mdp_timezone = Utilities::get_mdp_timezone();
-
-    $is_new_membership = empty( $membership ) || ! isset( $membership['membership_ends_at'] );
-    $seasons           = $this->get_calendar_seasons();
-
-    // Validation blocks saving a calendar config with no seasons; log it and use the one-year term.
-    if ( empty( $seasons ) ) {
-      Utilities::wc_log_mship_error( 'Config #' . (int) $this->post_id . ' is a calendar cycle with no seasons; used a one-year term.', 'warning' );
-      $seasons = [];
-    }
-
-    if ( ! $is_new_membership ) {
-      // Day after the current end on the MDP calendar: a UTC +1 day is 23 or 25 MDP hours across a DST change.
-      $membership_start_dt = Utilities::get_mdp_day_start( $this->mdp_local_ymd( $membership['membership_ends_at'], '+1 day' ) );
-      $membership_start_dt->setTimezone( $mdp_timezone );
-      $membership_default_end_dt = clone $membership_start_dt;
-      $membership_default_end_dt->modify( '+1 year -1 day' );
-    } elseif ( ! empty( $membership['start_date'] ) ) {
-      $membership_start_dt = Utilities::get_mdp_day_start( $membership['start_date'] );
-      $membership_start_dt->setTimezone( $mdp_timezone );
-      $membership_default_end_dt = clone $membership_start_dt;
-      $membership_default_end_dt->modify( '+1 year -1 day' );
-    } else {
-      $membership_start_dt = Utilities::get_mdp_day_start( 'now' );
-      $membership_start_dt->setTimezone( $mdp_timezone );
-      $membership_default_end_dt = clone $membership_start_dt;
-      $membership_default_end_dt->modify( '+1 year -1 day' );
-    }
-
-    $selected_end_dt = $membership_default_end_dt;
-
-    foreach ( $seasons as $season ) {
-      $season_start_utc = new \DateTime( $season['start_date'], new \DateTimeZone( 'UTC' ) );
-      $season_start_mdp = $season_start_utc->setTimezone( $mdp_timezone );
-
-      $season_end_utc = new \DateTime( $season['end_date'], new \DateTimeZone( 'UTC' ) );
-      $season_end_mdp = $season_end_utc->setTimezone( $mdp_timezone );
-
-      if ( $membership_start_dt >= $season_start_mdp && $membership_start_dt <= $season_end_mdp ) {
-        $selected_end_dt = $season_end_mdp;
-      }
-    }
-
-    $end_date_string = $selected_end_dt->format( 'c' );
-    return Utilities::get_mdp_day_end( $end_date_string )->format( 'c' );
-  }
 }

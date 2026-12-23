@@ -10,6 +10,8 @@ import {
 import WicketButton from "./WicketButton";
 import { ActionRow } from "../styled_elements";
 import WicketModal from "./WicketModal";
+import { RequiredLabel } from "./RequiredMark";
+import { requiredFieldProps } from "../formInputs";
 
 const createDefaultLocales = (languageCodes = []) =>
   languageCodes.reduce((locales, code) => {
@@ -88,7 +90,12 @@ const LocalizedCalloutModal = ({
         />
 
         <TextControl
-          label={__("Callout Header", "wicket-memberships")}
+          {...requiredFieldProps()}
+          label={
+            <RequiredLabel>
+              {__("Callout Header", "wicket-memberships")}
+            </RequiredLabel>
+          }
           onChange={(fieldValue) =>
             updateLocaleField("callout_header", fieldValue)
           }
@@ -96,7 +103,12 @@ const LocalizedCalloutModal = ({
         />
 
         <TextareaControl
-          label={__("Callout Content", "wicket-memberships")}
+          {...requiredFieldProps()}
+          label={
+            <RequiredLabel>
+              {__("Callout Content", "wicket-memberships")}
+            </RequiredLabel>
+          }
           onChange={(fieldValue) =>
             updateLocaleField("callout_content", fieldValue)
           }
@@ -104,7 +116,12 @@ const LocalizedCalloutModal = ({
         />
 
         <TextControl
-          label={__("Button Label", "wicket-memberships")}
+          {...requiredFieldProps()}
+          label={
+            <RequiredLabel>
+              {__("Button Label", "wicket-memberships")}
+            </RequiredLabel>
+          }
           onChange={(fieldValue) =>
             updateLocaleField("callout_button_label", fieldValue)
           }

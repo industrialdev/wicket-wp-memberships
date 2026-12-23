@@ -16,6 +16,7 @@ const CycleSection = ({
   onAnniversaryDataChange,
   onAddSeason,
   onEditSeason,
+  children,
 }) => {
   if (isLoading) {
     return (
@@ -85,6 +86,9 @@ const CycleSection = ({
           seasons={calendarItems}
         />
       ) : null}
+
+      {/* Extra fields a page adds at the end of the cycle box. */}
+      {children}
     </BorderedBox>
   );
 };

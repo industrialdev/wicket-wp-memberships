@@ -9,6 +9,7 @@ This plugin manages active subscriptions, recurring billing, and real client fin
 1. **Do not attempt OOP or coordinator refactoring**:
    - AI coding agents **MUST NOT** attempt to refactor the procedural or hook-driven architecture of this plugin into full OOP service layers, coordinator patterns, or micro-classes. This covers the entire plugin (`includes/`, `custom/`, `automate-woo/`, hooks, and CLI tools).
    - Any architectural modernization is strictly human-led. Modernization occurs only upon explicit human instruction, in a planned, dedicated effort. It must **never** be initiated or pushed by AI agents.
+   - **Planned exception:** the membership config refactor is a human-instructed, planned effort. It moves the duplicate date and settings logic of `Membership_Config` and `Membership_Bundle_Config` into shared classes under `includes/Config/`. Plan: `@see atlas://plans/feature-membership-config-recurring-seasons.md`. Work on it only as that plan lists, task by task. The rule above still applies to every other part of the plugin.
    - **Bug fixes and routine maintenance are welcome**: Normal bug fixes, field additions, and maintenance edits using the existing procedural and hook-driven style are expected and permitted.
 2. **Follow code doc links to Atlas**:
    - Consult Atlas for shared contracts, public surfaces, and known traps:

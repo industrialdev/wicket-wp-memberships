@@ -7,6 +7,8 @@ import {
 } from "@wordpress/components";
 import WicketButton from "./WicketButton";
 import AdminLoadingSkeleton from "./AdminLoadingSkeleton";
+import { RequiredLabel } from "./RequiredMark";
+import { clampInteger, requiredFieldProps } from "../formInputs";
 import ModalPostSelector from "./ModalPostSelector";
 import { BorderedBox } from "../styled_elements";
 
@@ -21,6 +23,7 @@ const GracePeriodSection = ({
   onConfigureCallout,
   loadProductOptions,
   showProduct = true,
+  productField = null,
 }) => {
   if (isLoading) {
     return (
@@ -36,16 +39,23 @@ const GracePeriodSection = ({
       <Flex align="end" direction={["column", "row"]} gap={5}>
         <FlexBlock>
           <TextControl
+            {...requiredFieldProps()}
             __nextHasNoMarginBottom={true}
             disabled={disabled}
-            label={__("Grace Period Window (Days)", "wicket-memberships")}
+            label={
+              <RequiredLabel>
+                {__("Grace Period Window (Days)", "wicket-memberships")}
+              </RequiredLabel>
+            }
             min="0"
-            onChange={onDaysCountChange}
+            onChange={(value) => onDaysCountChange(clampInteger(value, 0))}
+            step="1"
             type="number"
             value={daysCount}
           />
         </FlexBlock>
-        {showProduct && (
+        {productField ? <FlexBlock>{productField}</FlexBlock> : null}
+        {!productField && showProduct && (
           <FlexBlock>
             <ModalPostSelector
               id="late_fee_product_id"
