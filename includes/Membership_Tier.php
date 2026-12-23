@@ -598,6 +598,23 @@ class Membership_Tier {
   }
 
   /**
+   * Whether this tier controls the dates of a subscription it shares with other tiers (WWID-3057).
+   *
+   * When a subscription carries memberships from several tiers, only the tiers with this flag write
+   * the subscription's end and next payment dates. Several tiers may carry the flag, for example
+   * every main tier that can be bought with the same add-on, but only one of them should ever sit
+   * on a given subscription: two flagged tiers on one subscription both write, and the last line
+   * processed wins.
+   *
+   * @return bool True when the tier carries the flag, false when it is missing or off.
+   *
+   * @see Helper::membership_controls_subscription_dates()
+   */
+  public function controls_subscription_dates() {
+    return ! empty( $this->tier_data['controls_subscription_dates'] );
+  }
+
+  /**
    * Whether active assignments are copied from the previous membership
    * on renewal. Defaults to true when unset (preserves legacy behaviour
    * for existing tiers, WWID-1906 AC4). NOTE: the default differs from
