@@ -50,6 +50,11 @@ class Cycle_Dates {
   private $settings;
 
   /**
+   * @var Recurring_Cycles|null
+   */
+  private $recurring;
+
+  /**
    * Set up the calculator.
    *
    * @param array|false|null $cycle_data            The config cycle data.
@@ -67,6 +72,7 @@ class Cycle_Dates {
     $this->seasonal_end_filter  = $seasonal_end_filter;
     $this->config_id            = (int) $config_id;
     $this->settings             = new Cycle_Settings( $cycle_data, $renewal_window_data, $late_fee_window_data );
+    $this->recurring            = Recurring_Cycles::from_cycle_data( $cycle_data );
   }
 
   /**
@@ -152,9 +158,19 @@ class Cycle_Dates {
   /**
    * Get the calendar seasons, with their dates as MDP day boundaries.
    *
+   * A recurring season generates four cycles in the shape of a fixed season: the one before the
+   * cycle that holds today, that cycle, and the two after it. While the anchor is ahead, that cycle
+   * is the first one. The list is for display. Every lookup by date calculates its cycle instead.
+   *
    * @return array|false The seasons, or false when the cycle data has no season list.
    */
   public function calendar_seasons() {
+    if ( null !== $this->recurring ) {
+      $current = max( 0, $this->recurring->index_for( $this->mdp_today() ) );
+
+      return array_map( [ $this, 'recurring_season' ], range( $current - 1, $current + 2 ) );
+    }
+
     if ( ! isset( $this->cycle_data['calendar_items'] ) || ! is_array( $this->cycle_data['calendar_items'] ) ) {
       return false;
     }
@@ -218,6 +234,13 @@ class Cycle_Dates {
    * @return array The matching seasons. Empty when none match or the cycle has no season list.
    */
   public function seasons_containing( \DateTimeInterface $at ) {
+    // A recurring season calculates the one cycle that holds the moment, for any date.
+    if ( null !== $this->recurring ) {
+      $day = \DateTimeImmutable::createFromInterface( $at )->setTimezone( Utilities::get_mdp_timezone() )->format( 'Y-m-d' );
+
+      return [ $this->recurring_season( $this->recurring->index_for( $day ) ) ];
+    }
+
     $seasons = $this->calendar_seasons();
     $matches = [];
 
@@ -232,6 +255,31 @@ class Cycle_Dates {
     }
 
     return $matches;
+  }
+
+  /**
+   * Get one cycle of a recurring season in the shape of a fixed season.
+   *
+   * @param int $k  The cycle number.
+   *
+   * @return array{season_name:string,active:bool,start_date:string,end_date:string}
+   */
+  private function recurring_season( $k ) {
+    return [
+      'season_name' => $this->recurring->name( $k ),
+      'active'      => true,
+      'start_date'  => Utilities::get_mdp_day_start( $this->recurring->start( $k ) )->format( 'c' ),
+      'end_date'    => Utilities::get_mdp_day_end( $this->recurring->end( $k ) )->format( 'c' ),
+    ];
+  }
+
+  /**
+   * Get today as an MDP calendar day.
+   *
+   * @return string Y-m-d.
+   */
+  private function mdp_today() {
+    return ( new \DateTimeImmutable( '@' . strtotime( 'now' ) ) )->setTimezone( Utilities::get_mdp_timezone() )->format( 'Y-m-d' );
   }
 
   /**
