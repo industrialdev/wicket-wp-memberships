@@ -25,7 +25,8 @@ const GracePeriodProductSelect = ({
       {__("Product", "wicket-memberships")}
     </LabelWpStyled>
     <SelectWpStyled
-      id="late_fee_product_id"
+      id="late_fee_product_select"
+      inputId="late_fee_product_id"
       classNamePrefix="select"
       value={options.find((option) => option.value === productId)}
       isClearable={true}

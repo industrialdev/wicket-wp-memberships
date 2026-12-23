@@ -220,7 +220,7 @@ describe("an existing membership config", () => {
     ]);
     await render({ postId: "77" });
 
-    const input = container.querySelector("#late_fee_product_id input");
+    const input = container.querySelector("#late_fee_product_id");
     await act(async () => {
       input.focus();
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", keyCode: 40, bubbles: true }));
@@ -241,7 +241,7 @@ describe("an existing membership config", () => {
   it("clears the grace period product to -1", async () => {
     await render({ postId: "77" });
 
-    const clear = container.querySelector("#late_fee_product_id [class*='clear-indicator']");
+    const clear = container.querySelector("#late_fee_product_select [class*='clear-indicator']");
     await act(async () => {
       clear.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
     });
@@ -567,8 +567,15 @@ describe("front-end helpers", () => {
       expect(describedBy(field).textContent).toContain("Membership Configuration Name is required");
 
       await typeInto(field, "Named");
-      await clickSave();
 
+      // The error goes away as the name is typed, before any new save.
+      expect(byLabel("Membership Configuration Name").getAttribute("aria-invalid")).toBe("false");
+      expect(byLabel("Membership Configuration Name").hasAttribute("aria-describedby")).toBe(false);
+      expect(container.textContent).not.toContain("Membership Configuration Name is required");
+
+      await typeInto(field, "");
+
+      // The error does not come back until the next save.
       expect(byLabel("Membership Configuration Name").getAttribute("aria-invalid")).toBe("false");
     });
 
@@ -616,6 +623,16 @@ describe("front-end helpers", () => {
       expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(["Edit season Spring", "Edit season Summer"]);
     });
 
+    it("names the grace period product select, and points its label at the input", async () => {
+      await render({ postId: "77" });
+
+      const input = byLabel("Product");
+
+      expect(input.tagName).toBe("INPUT");
+      expect(input.getAttribute("role")).toBe("combobox");
+      expect(document.querySelectorAll("#late_fee_product_id")).toHaveLength(1);
+    });
+
     it("labels the date pickers of the season dialog", async () => {
       await render({ postId: "77" });
       await act(async () => {
@@ -625,5 +642,175 @@ describe("front-end helpers", () => {
       expect(byLabel("Start Date")).toBe(document.getElementById("season-start-date"));
       expect(byLabel("End Date")).toBe(document.getElementById("season-end-date"));
     });
+  });
+});
+
+describe("loading problems", () => {
+  const getRequests = () => apiFetch.mock.calls.filter(([args]) => args.method !== "POST");
+
+  it("shows a load error for the record, keeps the form locked, and loads it on retry", async () => {
+    let attempt = 0;
+    apiFetch.mockImplementation(() => (++attempt === 1 ? Promise.reject(new Error("Boom")) : Promise.resolve(post())));
+    await render({ postId: "77" });
+
+    expect(container.textContent).toContain("Boom");
+    expect(byText("button", "Save Membership Configuration").disabled).toBe(true);
+
+    await act(async () => {
+      byText("button", "Retry loading").click();
+    });
+    await flush();
+
+    expect(getRequests()).toHaveLength(2);
+    expect(container.textContent).not.toContain("Boom");
+    expect(byLabel("Membership Configuration Name").value).toBe("Gold & Silver");
+    expect(byText("button", "Save Membership Configuration").disabled).toBe(false);
+  });
+
+  it("shows a load error for the products and loads them on retry", async () => {
+    apiFetch.mockResolvedValue(post());
+    fetchWcProducts.mockRejectedValueOnce(new Error("No products"));
+    await render({ postId: "77" });
+
+    expect(container.textContent).toContain("No products");
+
+    await act(async () => {
+      byText("button", "Retry loading").click();
+    });
+    await flush();
+
+    expect(fetchWcProducts).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain("No products");
+  });
+});
+
+describe("saving", () => {
+  let originalLocation;
+
+  beforeEach(() => {
+    originalLocation = window.location;
+    delete window.location;
+    window.location = { href: "http://localhost/wp/wp-admin/post.php" };
+  });
+
+  afterEach(() => {
+    window.location = originalLocation;
+  });
+
+  const save = () =>
+    act(async () => {
+      byText("button", "Save Membership Configuration").click();
+    });
+
+  it("goes back to the list of configs once the save returns an ID", async () => {
+    apiFetch.mockImplementation(({ method }) => Promise.resolve(method === "POST" ? { id: 77 } : post()));
+    await render({ postId: "77" });
+
+    await save();
+
+    expect(window.location.href).toBe("http://localhost/wp/wp-admin/edit.php?post_type=wicket_mship_config");
+  });
+
+  it("stays on the page when the save returns no ID, and can be saved again", async () => {
+    apiFetch.mockImplementation(({ method }) => Promise.resolve(method === "POST" ? {} : post()));
+    await render({ postId: "77" });
+
+    await save();
+
+    expect(window.location.href).toBe("http://localhost/wp/wp-admin/post.php");
+    expect(byText("button", "Save Membership Configuration").disabled).toBe(false);
+  });
+});
+
+describe("callouts in several languages", () => {
+  const frPost = () => {
+    const record = post();
+    record.renewal_window_data.locales.fr = {
+      callout_header: "renewal fr header",
+      callout_content: "renewal fr content",
+      callout_button_label: "renewal fr button",
+    };
+    record.late_fee_window_data.locales.fr = {
+      callout_header: "late fr header",
+      callout_content: "late fr content",
+      callout_button_label: "late fr button",
+    };
+
+    return record;
+  };
+
+  const saveDialog = () =>
+    act(async () => {
+      Array.from(document.body.querySelectorAll("button")).find((el) => el.type === "submit" && el.textContent.trim() === "Save").click();
+    });
+
+  it("edits the French callout of the renewal window and keeps the English one", async () => {
+    apiFetch.mockImplementation(({ method }) => Promise.resolve(method === "POST" ? { id: 0 } : frPost()));
+    await render({ postId: "77", languageCodes: "en,fr" });
+
+    await act(async () => {
+      container.querySelectorAll("button")[0];
+      byText("button", "Callout Configuration").click();
+    });
+    expect(byLabel("Callout Header").value).toBe("renewal header");
+
+    await selectValue(byLabel("Language"), "fr");
+    expect(byLabel("Callout Header").value).toBe("renewal fr header");
+
+    await typeInto(byLabel("Callout Header"), "nouvel en-tete");
+    await saveDialog();
+    await act(async () => {
+      byText("button", "Save Membership Configuration").click();
+    });
+
+    const { renewal_window_data, late_fee_window_data } = apiFetch.mock.calls.find(([args]) => args.method === "POST")[0].data;
+
+    expect(renewal_window_data.locales.fr.callout_header).toBe("nouvel en-tete");
+    expect(renewal_window_data.locales.fr.callout_content).toBe("renewal fr content");
+    expect(renewal_window_data.locales.en.callout_header).toBe("renewal header");
+    expect(late_fee_window_data.locales.fr.callout_header).toBe("late fr header");
+  });
+
+  it("adds empty callouts for a language the saved record does not have yet", async () => {
+    apiFetch.mockImplementation(({ method }) => Promise.resolve(method === "POST" ? { id: 0 } : post()));
+    await render({ postId: "77", languageCodes: "en,fr" });
+
+    await act(async () => {
+      byText("button", "Callout Configuration").click();
+    });
+    await selectValue(byLabel("Language"), "fr");
+
+    expect(byLabel("Callout Header").value).toBe("");
+    expect(byLabel("Callout Content").value).toBe("");
+    expect(byLabel("Button Label").value).toBe("");
+  });
+});
+
+describe("a record saved before the current fields existed", () => {
+  it("loads, shows safe defaults and saves a complete payload", async () => {
+    const legacy = {
+      id: 77,
+      title: { rendered: "Old config" },
+      renewal_window_data: { days_count: 30 },
+      late_fee_window_data: { days_count: 7 },
+      cycle_data: { cycle_type: "calendar" },
+    };
+    apiFetch.mockImplementation(({ method }) => Promise.resolve(method === "POST" ? { id: 0 } : legacy));
+    await render({ postId: "77" });
+
+    expect(byLabel("Membership Configuration Name").value).toBe("Old config");
+    expect(container.textContent).not.toContain("could not be loaded");
+
+    await act(async () => {
+      byText("button", "Save Membership Configuration").click();
+    });
+
+    const data = apiFetch.mock.calls.find(([args]) => args.method === "POST")[0].data;
+
+    expect(data.cycle_data.calendar_items).toEqual([]);
+    expect(data.cycle_data.anniversary_data).toEqual(expect.objectContaining({ period_count: expect.anything(), period_type: expect.any(String) }));
+    expect(data.multi_tier_renewal).toBe(false);
+    expect(data.renewal_window_data.locales.en).toEqual({ callout_header: "", callout_content: "", callout_button_label: "" });
+    expect(data.late_fee_window_data.product_id).toBeDefined();
   });
 });

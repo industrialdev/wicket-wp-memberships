@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { __ } from "@wordpress/i18n";
 import apiFetch from "@wordpress/api-fetch";
 import AdminNoticeStack from "../../shared/components/AdminNoticeStack";
@@ -109,6 +109,17 @@ const BundleConfigPageContent = ({
       setSubmitting(false);
     }
   };
+
+  // An error of a field goes away as soon as the field is valid again, and stays away until the next save.
+  useEffect(() => {
+    if (form.name) {
+      setSubmitErrors((errors) => {
+        const remaining = errors.filter((error) => error.field !== "name");
+
+        return remaining.length === errors.length ? errors : remaining;
+      });
+    }
+  }, [form.name]);
 
   const notices = [
     ...(isEditing && recordRequest.status === "error"

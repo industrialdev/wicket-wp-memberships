@@ -131,9 +131,12 @@ describe("front-end helpers on the bundle config page", () => {
     );
 
     await typeInto(field, "A bundle config");
-    await act(async () => {
-      Array.from(container.querySelectorAll("button")).find((el) => el.type === "submit").click();
-    });
+
+    // The error goes away as the name is typed, and does not return when it is emptied again.
+    expect(byLabel("Bundle Configuration Name").getAttribute("aria-invalid")).toBe("false");
+    expect(container.textContent).not.toContain("Bundle Configuration Name is required");
+
+    await typeInto(field, "");
 
     expect(byLabel("Bundle Configuration Name").getAttribute("aria-invalid")).toBe("false");
   });

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { __ } from "@wordpress/i18n";
 import apiFetch from "@wordpress/api-fetch";
 import AdminNoticeStack from "../../shared/components/AdminNoticeStack";
@@ -102,6 +102,21 @@ const MembershipConfigPageContent = ({
       setSubmitting(false);
     }
   };
+
+  // An error of a field goes away as soon as the field is valid again, and stays away until the next save.
+  useEffect(() => {
+    const invalidFields = new Set(
+      getMembershipConfigFormErrors(form).map((error) => error.field),
+    );
+
+    setSubmitErrors((errors) => {
+      const remaining = errors.filter(
+        (error) => !error.field || invalidFields.has(error.field),
+      );
+
+      return remaining.length === errors.length ? errors : remaining;
+    });
+  }, [form]);
 
   const notices = [
     ...(isEditing && recordRequest.status === "error"
