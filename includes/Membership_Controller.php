@@ -835,12 +835,10 @@ function get_item_data ( $other_data, $cart_item ) {
                   $this->status_cycled = true;
                 } else {
                   $this->processing_renewal = true;
-                  $next_payment_time = $subscription->get_time( 'next_payment' );
-                  $end_time = $subscription->get_time( 'end' );
                   $is_renewal = wcs_order_contains_subscription( $order, 'renewal' ) ;
                   Utilities::wc_log_mship_error( [ 'subscription_billing_period', $subscription->get_billing_period(), 'is_renewal', $is_renewal, 'Helper::has_next_payment_date', Helper::has_next_payment_date($membership_current), $membership_post_id_renew] );
                   if( /*(! Helper::has_next_payment_date($membership_current) || 'clear' != Helper::has_next_payment_date($membership_current) )
-                      ||*/ ( ( $subscription->get_billing_period() == 'month' && $subscription->get_billing_interval() == 1) && $next_payment_time < $end_time && !empty($is_renewal)) ){
+                      ||*/ ( ( $subscription->get_billing_period() == 'month' && $subscription->get_billing_interval() == 1) && ! self::monthly_payment_renews_membership( $membership_current ) && !empty($is_renewal)) ){
                     $order->add_order_note( 'Monthly payment order against membership ID: '. $membership_post_id_renew);
                     Utilities::wicket_logger( '--monthly-- skip renew for membership postID', $membership_post_id_renew);
                     continue;
@@ -950,6 +948,43 @@ function get_item_data ( $other_data, $cart_item ) {
   private static function order_is_switch_order( $order ) {
     foreach ( $order->get_items() as $item_id => $item ) {
       if ( wc_get_order_item_meta( $item_id, '_membership_post_id_switch', true ) ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a payment on a 1-month subscription is the membership's renewal payment (WWID-3452).
+   *
+   * A monthly subscription pays every month, but only the payment in the membership's last
+   * billing month renews it: the next monthly payment would fall after the membership ends. A
+   * late payment after the end (in grace) renews it too. The subscription's own dates cannot
+   * tell: Subscriptions moves the next payment date only after the order is processed, and the
+   * end date may be the membership end, its expiry or unset.
+   *
+   * @param array|null $membership Membership record from user meta, as `_membership_post_id_renew` points to.
+   * @return bool
+   */
+  public static function monthly_payment_renews_membership( $membership ) {
+    $ends_at = strtotime( (string) ( $membership['membership_ends_at'] ?? '' ) );
+    return $ends_at && strtotime( '+1 month' ) > $ends_at;
+  }
+
+  /**
+   * Whether an order on a 1-month subscription carries a line whose membership it renews.
+   *
+   * @param \WC_Abstract_Order $order
+   * @return bool
+   */
+  private static function order_renews_monthly_membership( $order ) {
+    foreach ( $order->get_items() as $item ) {
+      $membership_post_id = wc_get_order_item_meta( $item->get_id(), '_membership_post_id_renew', true );
+      if ( empty( $membership_post_id ) ) {
+        continue;
+      }
+      $membership = self::get_membership_array_from_user_meta_by_post_id( $membership_post_id, get_post_meta( $membership_post_id, 'user_id', true ) );
+      if ( self::monthly_payment_renews_membership( $membership ) ) {
         return true;
       }
     }
@@ -1127,7 +1162,7 @@ function get_item_data ( $other_data, $cart_item ) {
       $created_date = $created_ts ? ( new \DateTime( '@' . $created_ts ) )->setTimezone( $mdp_timezone )->format( 'Y-m-d' ) : '';
       Utilities::wicket_logger( 'MSHIP CREATED sub date compare monthly', ['today'=>$today, 'created_date'=>$created_date]);
       if($subscription->get_billing_period() == 'month' && $subscription->get_billing_interval() == 1) {
-        if( $created_date !== $today) {
+        if( $created_date !== $today && ! self::order_renews_monthly_membership( $order ) ) {
           Utilities::wc_log_mship_error( [ 'SKIPPING MEMBERSHIP CREATION - monthly subscription processed', ['sub_id'=>$subscription->get_id(), 'order_id'=>$order_id]]);
           return;
         } else {

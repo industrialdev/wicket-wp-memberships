@@ -39,8 +39,11 @@ export const GlobalDatePickerStyle = createGlobalStyle`
   ${datePickerStyleRules}
 `;
 
+// Fade only while disabled: newer WordPress keeps our class on the wrapper after it is enabled.
 export const CustomDisabled = styled(Disabled)`
-  opacity: 0.5;
+  &.components-disabled {
+    opacity: 0.5;
+  }
 `;
 
 // react-select's menu (SelectWpStyled/MultiSelectWpStyled/AsyncSelectWpStyled,
