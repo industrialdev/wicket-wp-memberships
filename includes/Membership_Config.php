@@ -347,26 +347,22 @@ class Membership_Config {
    * @return array|null  [ 'start' => 'Y-m-d', 'end' => 'Y-m-d' ] in MDP calendar days, or null when no season contains $date.
    */
   public function get_proration_season( string $date = 'now' ): ?array {
-    $seasons = $this->get_calendar_seasons();
-    if ( empty( $seasons ) ) {
-      return null;
-    }
-
     $mdp_timezone = Utilities::get_mdp_timezone();
     $purchase_dt  = Utilities::get_mdp_day_start( $date )->setTimezone( $mdp_timezone );
 
     // Same rule as the term end of Cycle_Dates: ignore the active flag, last match wins. The price
-    // must cover the same season the membership term is cut to.
-    $season = null;
-    foreach ( $seasons as $candidate ) {
-      $season_start_mdp = ( new \DateTime( $candidate['start_date'] ) )->setTimezone( $mdp_timezone );
-      $season_end_mdp   = ( new \DateTime( $candidate['end_date'] ) )->setTimezone( $mdp_timezone );
-      if ( $purchase_dt >= $season_start_mdp && $purchase_dt <= $season_end_mdp ) {
-        $season = [ 'start' => $season_start_mdp->format( 'Y-m-d' ), 'end' => $season_end_mdp->format( 'Y-m-d' ) ];
-      }
+    // must cover the same season the membership term is cut to. The lookup calculates a recurring
+    // season for any date, so the price never depends on the generated list.
+    $matches = $this->cycle_dates()->seasons_containing( $purchase_dt );
+    if ( empty( $matches ) ) {
+      return null;
     }
 
-    return $season;
+    $match            = end( $matches );
+    $season_start_mdp = ( new \DateTime( $match['start_date'] ) )->setTimezone( $mdp_timezone );
+    $season_end_mdp   = ( new \DateTime( $match['end_date'] ) )->setTimezone( $mdp_timezone );
+
+    return [ 'start' => $season_start_mdp->format( 'Y-m-d' ), 'end' => $season_end_mdp->format( 'Y-m-d' ) ];
   }
 
   /**
